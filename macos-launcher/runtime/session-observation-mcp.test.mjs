@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { writePairedPromptGrant } from './station-dot-paired-prompt.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
@@ -189,10 +191,13 @@ test('the Web Host reads an existing global pairing and exposes both events with
   transport:{directory:receiptDirectory,tunnelId:'tunnel_'+'a'.repeat(32),clientSha256:'a'.repeat(64)},
  }),{mode:0o600})
  await writeFile(join(receiptDirectory,'station-dot-tunnel-preference.json'),'{"enabled":false}',{mode:0o600})
- const listeners=new Set()
+ const listeners=new Set(), inbox=[]
+ const target='session-isolated-station-test'
  const ctx={
   on(name){listeners.add(name);return ()=>listeners.delete(name)},
-  sessionController:{state:()=>null},
+  sessionController:{state:()=>null,list:async()=>({items:[{sessionId:target,origin:'user'}]}),
+    prompt:async value=>{inbox.push(value);return {accepted:true}}},
+  workspaceRegistry:{archivedSessionIds:[],list:()=>[{sessionIds:[target]}]},
   typertGateway:{getPendingRemoteEvents:()=>[]},
  }
  host=await serveWebHost({
@@ -208,6 +213,21 @@ test('the Web Host reads an existing global pairing and exposes both events with
  })
  assert.equal(response.status,200)
  assert.deepEqual((await response.json()).result.events.map(event=>event.name),[APPROVAL_PENDING,INTERACTION_PENDING])
+ async function call(method,params={}){
+  const headers={authorization:'Bearer '+c.bearer,'content-type':'application/json',
+   accept:'application/json, text/event-stream','mcp-protocol-version':'2026-07-28','mcp-method':method}
+  if(params.name)headers['mcp-name']=params.name
+  return (await fetch('http://127.0.0.1:'+c.port+'/mcp',{method:'POST',headers,
+    body:JSON.stringify({jsonrpc:'2.0',id:2,method,params})})).json()
+ }
+ assert.ok((await call('tools/list')).result.tools.some(x=>x.name==='send_approved_draft'))
+ const draft='隔离测试：对指定会话只投递一次。', requestId=randomUUID()
+ const args={name:'send_approved_draft',arguments:{session_id:target,request_id:requestId,draft}}
+ assert.ok((await call('tools/call',args)).error)
+ await writePairedPromptGrant(join(receiptDirectory,'station-dot-paired-prompts'),{sessionId:target,requestId,draft})
+ assert.equal((await call('tools/call',args)).result.structuredContent.state,'inbox_accepted')
+ assert.equal(inbox.length,1)
+ assert.equal(inbox[0].sessionId,target)
  assert.equal(listeners.has('session/event'),true)
  assert.equal(listeners.has('user-questions/request'),true)
  await host.stop()

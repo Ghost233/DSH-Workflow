@@ -30,3 +30,9 @@ Dot 收到事件后用 `get_turn_result(turn_ref)` 读取该回合。查询只�
 ## Dot 验收
 
 在独立候选上检查 `events/list`，再用 DSH Dot Pilot 分别订阅各类事件。新增注册项为 `dsh.interaction.pending`，使用上表三个 `kind` 值。分别触发旧工具审批和三种互动，按事件 ID 核对发送与 Dot 收件。每类保留注册、签名挑战、回调状态和收件证据。
+
+## 向指定会话发送提示词
+
+已配对的 Station 可通过 `send_approved_draft` 向指定会话发送经本人确认的文本。使用 `list_unarchived_sessions` 返回的 `session_id`，并为此次请求生成唯一 UUID v4。发送前，应把完整文字、会话和请求 ID 一起交给本人确认。当前确认入口在 **Mac 本机交互终端**：使用随包的 `station-dot-consent-cli.mjs`，依次传入 Station 私有回执目录、会话 ID、请求 UUID 和 UTF-8 草稿文件。本人核对屏幕内容后输入 `APPROVE`；不能以管道代填。确认十分钟内有效，只适用于该请求、该会话和该文本。
+
+发送不会向归档会话、子代理或不属于已登记工作区的会话投递。返回 `inbox_accepted` 只代表 DSH 收件箱接收，不代表已执行或已完成。返回 `delivery_unconfirmed` 时保留原请求 ID 核对，不得新建请求盲重发。Station 不保存草稿原文到回执目录。只读查询和事件订阅不需要这份确认，也不受发送失败影响。

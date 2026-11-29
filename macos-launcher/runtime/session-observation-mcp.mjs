@@ -67,10 +67,20 @@ const approvedPromptTool = Object.freeze({
   annotations: {readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
 })
 const promptId=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-function approvedPromptArgs(a) {
+const pairedPromptTool = Object.freeze({
+  ...approvedPromptTool,
+  description:'Queue one exact owner-approved draft by the native session ID returned by list_unarchived_sessions. A matching local consent receipt must already exist.',
+  inputSchema:{type:'object',properties:{
+    session_id:{type:'string',pattern:ID.source,maxLength:128},
+    request_id:{type:'string',pattern:promptId.source,maxLength:36},
+    draft:{type:'string',maxLength:4096}},
+    required:['session_id','request_id','draft'],additionalProperties:false},
+})
+function approvedPromptArgs(a, paired) {
+  const target=paired?'session_id':'session_label'
   return a && typeof a==='object' && !Array.isArray(a) &&
-    Object.keys(a).sort().join(',')==='draft,request_id,session_label' &&
-    typeof a.session_label==='string' && a.session_label.length>0 && a.session_label.length<=64 &&
+    Object.keys(a).sort().join(',')==='draft,request_id,'+target &&
+    typeof a[target]==='string' && (paired?ID.test(a[target]):a[target].length>0&&a[target].length<=64) &&
     typeof a.request_id==='string' && promptId.test(a.request_id) &&
     typeof a.draft==='string' && a.draft.trim().length>0 && !a.draft.includes('\0') && Buffer.byteLength(a.draft)<=4096
 }
@@ -165,7 +175,7 @@ async function readRequest(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-export async function startSessionObservation({ config, sessionController, observeTurnEnds, activeList, unarchivedList, terminalEvents, approvalEvents, watchedHistory, approvedPromptDelivery }) {
+export async function startSessionObservation({ config, sessionController, observeTurnEnds, activeList, unarchivedList, terminalEvents, approvalEvents, watchedHistory, approvedPromptDelivery, pairedPromptTarget=false }) {
   config = validateObservationConfig(config)
   if (typeof sessionController?.state !== 'function') throw new Error('observation_source_unavailable')
   if(activeList!==undefined&&(typeof activeList?.begin!=='function'||typeof activeList?.page!=='function'))
@@ -281,15 +291,15 @@ export async function startSessionObservation({ config, sessionController, obser
     }
     if (msg.method === 'ping') return respond({})
     if (msg.method === 'tools/list') return respond({tools:[tool,...(activeList?[activeTool]:[]),
-      ...(unarchivedList?[unarchivedTool]:[]),...(approval?.readTurnResult?[turnResultTool]:[]),...(watchedHistory?[config.globalActiveList?globalWatchTool:watchTool]:[]),...(modern&&approvedPromptDelivery?[approvedPromptTool]:[])]})
+      ...(unarchivedList?[unarchivedTool]:[]),...(approval?.readTurnResult?[turnResultTool]:[]),...(watchedHistory?[config.globalActiveList?globalWatchTool:watchTool]:[]),...(modern&&approvedPromptDelivery?[pairedPromptTarget?pairedPromptTool:approvedPromptTool]:[])]})
     if (msg.method !== 'tools/call') return error(r,id,-32601,'Method not found')
     if (modern && approvedPromptDelivery && msg.params?.name===approvedPromptTool.name) {
       const args=msg.params.arguments
-      if(!approvedPromptArgs(args))return error(r,id,-32602,'Invalid params')
-      const target=selections.find(row=>row.label===args.session_label)
+      if(!approvedPromptArgs(args,pairedPromptTarget))return error(r,id,-32602,'Invalid params')
+      const target=pairedPromptTarget?args.session_id:selections.find(row=>row.label===args.session_label)?.id
       if(!target||closed)return error(r,id,-32000,'Approved delivery unavailable')
       try {
-        const value=await approvedPromptDelivery({sessionId:target.id,requestId:args.request_id,
+        const value=await approvedPromptDelivery({sessionId:target,requestId:args.request_id,
           draft:args.draft,signal:lifecycle.signal})
         if(closed||value?.requestId!==args.request_id ||
            !['inbox_accepted','delivery_unconfirmed','not_sent','in_progress'].includes(value?.state))

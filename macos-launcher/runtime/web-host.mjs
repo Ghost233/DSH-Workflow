@@ -9,6 +9,7 @@ import { redact } from './service-control.mjs'
 import { startStationDotFromHost } from './station-dot-loopback.mjs'
 import { loadObservationConfig, startSessionObservation } from './session-observation-mcp.mjs'
 import { startPairedStationApprovalEvents } from './station-dot-approval-events.mjs'
+import { openPairedPromptHost } from './station-dot-paired-prompt.mjs'
 import { pairedSessionAlias } from './station-dot-paired-turn-events.mjs'
 import { createStationPullTools } from './station-dot-pull-tools.mjs'
 import { loadStationDotTunnelConfig, openStationDotPromptHost } from './station-dot-host-config.mjs'
@@ -54,16 +55,21 @@ export async function serveWebHost({ resources, profile, receiptDirectory, overl
       config ??= await loadObservation()
       if (!config || closing) return
       const pairedForRead = await readStationDotPairing(receiptDirectory)
-      const prompt = pairedForRead ? null : await openStationDotPromptHost({
-        directory:join(receiptDirectory,'station-dot-approved-prompts'),
-        sessions:config.sessions,bearer:config.bearer,controller:ctx.sessionController,
-      }).catch(() => { console.error('Station Dot 提示词投递未启用：批准目录或回执不可用。'); return null })
+      const prompt = (pairedForRead && config.globalActiveList === true
+        ? openPairedPromptHost({directory:join(receiptDirectory,'station-dot-paired-prompts'),
+          bearer:config.bearer,controller:ctx.sessionController,registry:ctx.workspaceRegistry})
+        : pairedForRead ? Promise.resolve(null) : openStationDotPromptHost({
+          directory:join(receiptDirectory,'station-dot-approved-prompts'),
+          sessions:config.sessions,bearer:config.bearer,controller:ctx.sessionController,
+        })).catch(() => { console.error('Station Dot 提示词投递未启用：批准目录或回执不可用。'); return null })
+      const promptHost = await prompt
       try {
-        if (closing) { prompt?.close(); return }
+        if (closing) { promptHost?.close(); return }
         observation = await startSessionObservation({
           config, sessionController:ctx.sessionController,
           ...createStationPullTools(ctx, {...config,notificationAlias:pairedForRead?pairedSessionAlias(config.bearer):undefined}),
-          approvedPromptDelivery:prompt?.deliver,
+          approvedPromptDelivery:promptHost?.deliver,
+          pairedPromptTarget:!!pairedForRead&&config.globalActiveList===true,
           // The paired endpoint owns notification subscriptions; stale or missing
           // receiver configuration cannot disable the independent query tools.
           approvalEvents:pairedForRead&&config.globalActiveList===true?async()=> {
@@ -75,10 +81,10 @@ export async function serveWebHost({ resources, profile, receiptDirectory, overl
           // Independent local completion cache for pull-based session status.
           observeTurnEnds:listener => ctx.on('session/event', listener),
         })
-        stationPrompt = prompt
+        stationPrompt = promptHost
         observationConfig = config
         return config
-      } catch (error) { prompt?.close(); throw error }
+      } catch (error) { promptHost?.close(); throw error }
     })().finally(() => { observationStarting = undefined })
     return observationStarting
   }
