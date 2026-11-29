@@ -67,16 +67,17 @@ test('real loopback observation handshake starts exactly one owned tunnel child'
   await new Promise(ok=>probe.close(ok))
   const bearer=randomBytes(32).toString('base64url')
   const server=await startSessionObservation({
-    config:{port,bearer,sessions:[{id:'fixture-session',label:'Fixture'}]},
+    config:{port,bearer,sessions:[],globalActiveList:true},
     sessionController:{state:async()=>({active:true,running:false,pendingInput:[],cursor:0})},
-    activeList:{begin:async()=>({}),page:async()=>({})},watchedHistory:async()=>null})
+    activeList:{begin:async()=>({}),page:async()=>({})},watchedHistory:async()=>null,unarchivedList:async()=>({rows:[]})})
   t.after(()=>server.close())
   const entry={endpoint:'http://127.0.0.1:'+port+'/mcp',authorization:'Bearer '+bearer}
   assert.equal(await verifyDotMcpReady(entry),false,'synthetic gate stays strict')
+  assert.equal(await verifyDotMcpReady({...entry,capability:'station.observation.owner_scoped'}),false)
   let launches=0
   const stopped=Promise.withResolvers()
   const life=createDshDotTunnelLifecycle({enabled:true,
-    resolveMcp:()=>({...entry,capability:'station.observation.owner_scoped'}),
+    resolveMcp:()=>({...entry,capability:'station.observation.owner_scoped',allowUnarchivedList:true}),
     launchOwned(receipt){assert.deepEqual(receipt,{endpoint:entry.endpoint});launches++
       return {closed:stopped.promise,stop:async()=>stopped.resolve()}}})
   t.after(()=>life.stop())

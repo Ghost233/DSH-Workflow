@@ -31,6 +31,12 @@ const activeTool = Object.freeze({
   inputSchema: {type:'object',properties:{cursor:{type:'string',maxLength:165}},additionalProperties:false},
   annotations: {readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
 })
+const unarchivedTool = Object.freeze({
+  name:'list_unarchived_sessions',
+  description:'List non-archived DSH sessions, including those not running. Owner-only, read-only; use next_cursor for the same snapshot. Does not return messages.',
+  inputSchema:{type:'object',properties:{cursor:{type:'string',pattern:'^[a-f0-9]{32}\\.[1-9][0-9]{0,6}$'}},additionalProperties:false},
+  annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+})
 const watchTool = Object.freeze({
   name: 'watch_session',
   description: 'Read bounded activity markers for one explicitly configured DSH session; no content or mutation.',
@@ -151,7 +157,7 @@ async function readRequest(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-export async function startSessionObservation({ config, sessionController, observeTurnEnds, activeList, terminalEvents, approvalEvents, watchedHistory, approvedPromptDelivery }) {
+export async function startSessionObservation({ config, sessionController, observeTurnEnds, activeList, unarchivedList, terminalEvents, approvalEvents, watchedHistory, approvedPromptDelivery }) {
   config = validateObservationConfig(config)
   if (typeof sessionController?.state !== 'function') throw new Error('observation_source_unavailable')
   if(activeList!==undefined&&(typeof activeList?.begin!=='function'||typeof activeList?.page!=='function'))
@@ -159,6 +165,8 @@ export async function startSessionObservation({ config, sessionController, obser
   if(watchedHistory!==undefined&&typeof watchedHistory!=='function')throw new Error('watch_source_unavailable')
   if(approvedPromptDelivery!==undefined&&typeof approvedPromptDelivery!=='function')
     throw new Error('isolated_prompt_source_unavailable')
+  if(unarchivedList!==undefined&&(config.globalActiveList!==true||typeof unarchivedList!=='function'))
+    throw new Error('unarchived_list_scope_unavailable')
   let activeInFlight=false, watchInFlight=false
   const credential = hash('Bearer ' + config.bearer)
   const selections = config.sessions.map(({ id, label }) => ({ id, label }))
@@ -265,7 +273,7 @@ export async function startSessionObservation({ config, sessionController, obser
     }
     if (msg.method === 'ping') return respond({})
     if (msg.method === 'tools/list') return respond({tools:[tool,...(activeList?[activeTool]:[]),
-      ...(watchedHistory?[config.globalActiveList?globalWatchTool:watchTool]:[]),...(modern&&approvedPromptDelivery?[approvedPromptTool]:[])]})
+      ...(unarchivedList?[unarchivedTool]:[]),...(watchedHistory?[config.globalActiveList?globalWatchTool:watchTool]:[]),...(modern&&approvedPromptDelivery?[approvedPromptTool]:[])]})
     if (msg.method !== 'tools/call') return error(r,id,-32601,'Method not found')
     if (modern && approvedPromptDelivery && msg.params?.name===approvedPromptTool.name) {
       const args=msg.params.arguments
@@ -328,6 +336,20 @@ export async function startSessionObservation({ config, sessionController, obser
         return error(r,id,e instanceof TypeError&&e.message==='invalid_scoped_observation_v2'?-32602:-32000,'Active session snapshot unavailable')
       }finally{activeInFlight=false}
     }
+    if (unarchivedList && msg.params?.name === unarchivedTool.name) {
+      const args = msg.params.arguments ?? {}
+      if (!args || typeof args !== 'object' || Array.isArray(args) ||
+          Object.keys(args).some(k=>k!=='cursor') ||
+          (Object.hasOwn(args,'cursor') && (typeof args.cursor!=='string' || !/^[a-f0-9]{32}\.[1-9][0-9]{0,6}$/.test(args.cursor))))
+        return error(r,id,-32602,'Invalid params')
+      try {
+        const page = await unarchivedList(args.cursor,lifecycle.signal)
+        return respond({structuredContent:page,content:[{type:'text',text:JSON.stringify(page)}]})
+      } catch (e) {
+        const reset=['session_cursor_invalid','archive_scope_changed'].includes(e?.message)
+        return error(r,id,reset?-32602:-32000,reset?'Session snapshot changed or expired; start without a cursor':'Unarchived session snapshot unavailable')
+      }
+    }
     if (msg.params?.name !== tool.name || !emptyArgs(msg.params.arguments ?? {})) return error(r,id,-32602,'Invalid params')
     if (closed || inFlight) return error(r,id,-32000,'Session observation unavailable')
     inFlight = true
@@ -363,7 +385,7 @@ export async function startSessionObservation({ config, sessionController, obser
     await new Promise(resolve=>{server.close(resolve);server.closeAllConnections()})
     throw e
   }
-  return { async close() {
+  return { hasUnarchivedList:typeof unarchivedList==='function', async close() {
     if (closed) return
     closed = true; lifecycle.abort(); completions.clear()
     try { dispose?.() } catch { /* Listener lives only with the Host. */ }

@@ -260,3 +260,57 @@ test('paired active-list aliases resolve for cursor history without exposing nat
  assert.equal((await call('watch_session',{session_id:'s2_'+'0'.repeat(64)})).status,'source_unavailable')
  assert.deepEqual(calls,[id,id])
 })
+
+test('paired owner can page all non-archived persisted and live sessions without reading messages', async t=>{
+  const c={...await config(),sessions:[],globalActiveList:true}
+  let reads=0
+  const archive={archivedSessionIds:['archived']}
+  const sessionController={state(){throw Error('no individual state calls')},list(){
+    reads++
+    return {items:[
+      {sessionId:'archived',title:'ARCHIVED_SECRET',running:false},
+      {sessionId:'running',projections:{values:{title:'Running conversation'}},running:true,body:'PRIVATE_BODY'},
+      ...Array.from({length:101},(_,i)=>({sessionId:'stored-'+i,agentAvailable:false,running:false})),
+    ]}
+  }}
+  const srv=await startSessionObservation({config:c,sessionController,
+    ...createStationPullTools({sessionController,workspaceRegistry:archive},c)})
+  t.after(()=>srv.close())
+  const root='http://127.0.0.1:'+c.port+'/mcp'
+  const headers={authorization:'Bearer '+c.bearer,'content-type':'application/json',accept:'application/json, text/event-stream'}
+  const rpc=async (method,params,auth=headers.authorization,modern=false)=>(await fetch(root,{method:'POST',
+    headers:{...headers,authorization:auth,...(modern?{'mcp-protocol-version':'2026-07-28','mcp-method':method,
+      ...(params?.name?{'mcp-name':params.name}:{})}:{})},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})})).json()
+  const params=args=>({name:'list_unarchived_sessions',arguments:args})
+  const tools=(await rpc('tools/list',{},undefined,true)).result.tools
+  assert.equal(tools.find(x=>x.name==='list_unarchived_sessions').annotations.readOnlyHint,true)
+  assert.deepEqual((await rpc('tools/call',params({}),'Bearer invalid')),{error:'authentication_required'})
+  assert.equal(reads,0)
+  const first=(await rpc('tools/call',params({}),undefined,true)).result.structuredContent
+  assert.equal(first.total,102)
+  assert.equal(first.rows.length,100)
+  assert.deepEqual(first.rows[0],{session_id:'running',title:'Running conversation',running:true})
+  assert.doesNotMatch(JSON.stringify(first),/ARCHIVED_SECRET|PRIVATE_BODY/)
+  const second=(await rpc('tools/call',params({cursor:first.next_cursor}))).result.structuredContent
+  assert.equal(second.rows.length,2)
+  assert.equal(second.rows[0].running,false)
+  assert.equal(second.next_cursor,null)
+  assert.equal(second.captured_at,first.captured_at)
+  assert.equal(reads,1)
+  archive.archivedSessionIds=['archived','stored-100']
+  assert.equal((await rpc('tools/call',params({cursor:first.next_cursor}))).error.code,-32602)
+  assert.equal((await rpc('tools/call',params({cursor:'bad'}))).error.code,-32602)
+})
+
+test('unarchived list does not silently return unfiltered entries when archive information is unavailable', async t=>{
+  const c={...await config(),sessions:[],globalActiveList:true}
+  const sessionController={state:()=>null,list:()=>{throw Error('should not query without archive state')}}
+  const srv=await startSessionObservation({config:c,sessionController,
+    ...createStationPullTools({sessionController,workspaceRegistry:{}},c)})
+  t.after(()=>srv.close())
+  const result=await fetch('http://127.0.0.1:'+c.port+'/mcp',{method:'POST',
+    headers:{authorization:'Bearer '+c.bearer,'content-type':'application/json',accept:'application/json, text/event-stream'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'list_unarchived_sessions'}})})
+  assert.equal((await result.json()).error.code,-32000)
+})

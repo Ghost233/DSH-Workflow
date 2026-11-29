@@ -7,5 +7,6 @@
   "dsh-skill-mcp-panel",
   "dsh-streamfold",
   "@michengai/dsh-archive-manager",
-  "dsh-mermaid"
+  "dsh-mermaid",
+  "@local/dsh-session-reaper"
 ]

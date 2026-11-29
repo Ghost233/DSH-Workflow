@@ -7,17 +7,19 @@ const syntheticCapability = 'dsh.synthetic_active.read_only'
 const stationCapability = 'station.observation.owner_scoped'
 const syntheticTools = ['list_active_sessions', 'read_synthetic_pilot']
 const stationReadTools = ['list_active_sessions', 'session_status', 'watch_session']
+const stationUnarchivedTool = 'list_unarchived_sessions'
 const stationApprovedTool = 'send_approved_draft'
 const stationServerMeta = 'io.modelcontextprotocol/serverInfo'
 
-function toolProof(list, capability, allowApprovedDraft) {
+function toolProof(list, capability, allowApprovedDraft, allowUnarchivedList) {
   if (!Array.isArray(list)) return false
   if (capability === syntheticCapability) {
     return list.length === syntheticTools.length && list.every(t => t?.annotations?.readOnlyHint === true) &&
       list.map(t => t.name).sort().join(',') === syntheticTools.join(',')
   }
   if (capability !== stationCapability) return false
-  const expected = allowApprovedDraft ? [...stationReadTools, stationApprovedTool].sort() : stationReadTools
+  const expected = [...stationReadTools, ...(allowApprovedDraft ? [stationApprovedTool] : []),
+    ...(allowUnarchivedList ? [stationUnarchivedTool] : [])].sort()
   return list.length === expected.length && list.every(t => t?.annotations?.destructiveHint === false &&
     t.annotations.openWorldHint === false && t.annotations.readOnlyHint === (t.name !== stationApprovedTool)) &&
     list.map(t => t.name).sort().join(',') === expected.join(',')
@@ -50,9 +52,10 @@ async function readLimited(response) {
 }
 
 export async function verifyDotMcpReady({endpoint, authorization, signal, request = fetch, reportTransient=false,
-  capability=syntheticCapability, allowApprovedDraft=false}) {
+  capability=syntheticCapability, allowApprovedDraft=false, allowUnarchivedList=false}) {
   if (![syntheticCapability,stationCapability].includes(capability) ||
-      typeof allowApprovedDraft !== 'boolean' || (capability === syntheticCapability && allowApprovedDraft)) return false
+      typeof allowApprovedDraft !== 'boolean' || typeof allowUnarchivedList !== 'boolean' ||
+      (capability === syntheticCapability && (allowApprovedDraft || allowUnarchivedList))) return false
   const url = safeEndpoint(endpoint)
   if (!url || typeof authorization !== 'string' || !/^Bearer [A-Za-z0-9_-]{43,128}$/.test(authorization))
     return false
@@ -75,7 +78,7 @@ export async function verifyDotMcpReady({endpoint, authorization, signal, reques
             typeof doc.result.capabilities.tools !== 'object') return false
         if (capability === stationCapability &&
             doc.result._meta?.[stationServerMeta]?.name !== 'station-session-observation') return false
-      } else if (!toolProof(doc.result.tools, capability, allowApprovedDraft)) return false
+      } else if (!toolProof(doc.result.tools, capability, allowApprovedDraft, allowUnarchivedList)) return false
     }
     return !signal?.aborted
   } catch(error) {

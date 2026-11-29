@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { createStationActiveListV2 } from './station-dot-active-list-v2.mjs'
+import { createStationUnarchivedList } from './station-dot-unarchived-list.mjs'
 import { createWatchedHistory } from './station-dot-watched-history.mjs'
 
 // The paired owner may pull one session by ID. Legacy profiles retain their configured labels.
@@ -24,5 +25,6 @@ export function createStationPullTools(ctx, {sessions, activeSessionIds, globalA
   const watchedHistory = globalActiveList && typeof sessionController?.events==='function'
     ? request=>createWatchedHistory({sessionId:request.selectedSession,sessionController:ownerController})(request)
     : readers ? request=>readers.get(request.selectedSession)?.(request) : undefined
-  return {activeList,watchedHistory}
+  const unarchivedList = globalActiveList ? createStationUnarchivedList(sessionController,ctx.workspaceRegistry) : undefined
+  return {activeList,watchedHistory,unarchivedList}
 }
