@@ -105,6 +105,7 @@ export async function serveWebHost({ resources, profile, receiptDirectory, overl
           capability:'station.observation.owner_scoped',
           allowApprovedDraft:typeof stationPrompt?.deliver === 'function',
           allowUnarchivedList:observation?.hasUnarchivedList===true,
+          allowTurnResult:observation?.hasTurnResult===true,
           endpoint:'http://127.0.0.1:'+config.port+'/mcp',
           authorization:'Bearer '+config.bearer,
           close:async () => {}, // Web Host owns and closes the listener.

@@ -58,6 +58,12 @@ test('production handshake is separate and accepts only exact owner scoped tools
   assert.equal(await verify([...productionTools,writer],productionDiscover,{allowApprovedDraft:true}),true)
   assert.equal(await verify([...productionTools,{...writer,name:'unknown_writer'}],productionDiscover,{allowApprovedDraft:true}),false)
   assert.equal(await verify([...productionTools.slice(0,2),productionTools[1]]),false)
+  const turn={...productionTools[0],name:'get_turn_result'}
+  assert.equal(await verify([...productionTools,turn],productionDiscover,{allowTurnResult:true}),true)
+  assert.equal(await verify([...productionTools,turn]),false)
+  assert.equal(await verify(productionTools,productionDiscover,{allowTurnResult:true}),false)
+  assert.equal(await verify([...productionTools,{...turn,annotations:{...turn.annotations,readOnlyHint:false}}],productionDiscover,{allowTurnResult:true}),false)
+  assert.equal(await verify([...productionTools,{...turn,name:'unknown_reader'}],productionDiscover,{allowTurnResult:true}),false)
 })
 
 test('real loopback observation handshake starts exactly one owned tunnel child',async t=>{
@@ -69,7 +75,9 @@ test('real loopback observation handshake starts exactly one owned tunnel child'
   const server=await startSessionObservation({
     config:{port,bearer,sessions:[],globalActiveList:true},
     sessionController:{state:async()=>({active:true,running:false,pendingInput:[],cursor:0})},
-    activeList:{begin:async()=>({}),page:async()=>({})},watchedHistory:async()=>null,unarchivedList:async()=>({rows:[]})})
+    activeList:{begin:async()=>({}),page:async()=>({})},watchedHistory:async()=>null,unarchivedList:async()=>({rows:[]}),
+    approvalEvents:async()=>({readTurnResult:async()=>null,close:async()=>{}})})
+  assert.equal(server.hasTurnResult,true)
   t.after(()=>server.close())
   const entry={endpoint:'http://127.0.0.1:'+port+'/mcp',authorization:'Bearer '+bearer}
   assert.equal(await verifyDotMcpReady(entry),false,'synthetic gate stays strict')
@@ -77,7 +85,7 @@ test('real loopback observation handshake starts exactly one owned tunnel child'
   let launches=0
   const stopped=Promise.withResolvers()
   const life=createDshDotTunnelLifecycle({enabled:true,
-    resolveMcp:()=>({...entry,capability:'station.observation.owner_scoped',allowUnarchivedList:true}),
+    resolveMcp:()=>({...entry,capability:'station.observation.owner_scoped',allowUnarchivedList:true,allowTurnResult:server.hasTurnResult}),
     launchOwned(receipt){assert.deepEqual(receipt,{endpoint:entry.endpoint});launches++
       return {closed:stopped.promise,stop:async()=>stopped.resolve()}}})
   t.after(()=>life.stop())

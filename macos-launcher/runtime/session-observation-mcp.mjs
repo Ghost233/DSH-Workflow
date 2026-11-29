@@ -404,7 +404,7 @@ export async function startSessionObservation({ config, sessionController, obser
     await new Promise(resolve=>{server.close(resolve);server.closeAllConnections()})
     throw e
   }
-  return { hasUnarchivedList:typeof unarchivedList==='function', async close() {
+  return { hasUnarchivedList:typeof unarchivedList==='function', hasTurnResult:typeof approval?.readTurnResult==='function', async close() {
     if (closed) return
     closed = true; lifecycle.abort(); completions.clear()
     try { dispose?.() } catch { /* Listener lives only with the Host. */ }
