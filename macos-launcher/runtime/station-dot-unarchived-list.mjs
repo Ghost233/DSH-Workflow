@@ -7,7 +7,7 @@ const ttlMs = 60_000
 
 // The controller supplies read-only summaries and running state; the Workspace
 // Registry defines membership and archives. An absent scope must not expose the corpus.
-export function createStationUnarchivedList(controller, registry) {
+export function createStationUnarchivedList(controller, registry, aliasFor) {
   if (typeof controller?.list !== 'function' || !registry) return undefined
   let snapshot, inFlight
   const readScope = () => {
@@ -65,7 +65,8 @@ export function createStationUnarchivedList(controller, registry) {
       const rawTitle = [item.title,item.projections?.values?.title,item.projections?.title]
         .find(value => typeof value === 'string' && value.trim())
       const title = rawTitle?.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,100) || null
-      rows.push({session_id:id,title,running:typeof item.running === 'boolean' ? item.running : null})
+      rows.push({session_id:id,title,running:typeof item.running === 'boolean' ? item.running : null,
+        ...(aliasFor?{notification_alias:aliasFor(id)}:{})})
     }
     const candidate = {id:randomBytes(16).toString('hex'),time:Date.now(),rows,scope}
     const first = page(candidate,0)

@@ -61,18 +61,27 @@ export function startStationQuestionEvents({ctx,key,aliasKey=key,principal,trans
     async close(){if(closed)return;closed=true;clearInterval(timer);try{source.close();await pumping}finally{receipt?.close()}}})
 }
 
-export function combineStationInteractionEvents(approval,question){
-  if(!approval||!question)return approval??question??null
-  const handlers=new Map([[approval.name,approval],[question.name,question]])
-  return {name:approval.name,hasName:name=>handlers.has(name),
+export function combineStationInteractionEvents(...sources){
+  const active=sources.filter(Boolean)
+  if(active.length<2)return active[0]??null
+  const handlers=new Map(active.map(source=>[source.name,source]))
+  const resultSource=active.find(source=>typeof source.readTurnResult==='function')
+  return {name:active[0].name,hasName:name=>handlers.has(name),
+    ...(resultSource?{readTurnResult:(...args)=>resultSource.readTurnResult(...args)}:{}),
     async rpc(request){
       if(request.method==='events/list'){
-        const [a,q]=await Promise.all([approval.rpc(request),question.rpc(request)])
-        if(a.error)return q.error?a:q
-        return q.error?a:{...a,result:{events:[...a.result.events,...q.result.events]}}
+        const replies=await Promise.allSettled(active.map(source=>source.rpc(request)))
+        const responses=replies.filter(x=>x.status==='fulfilled').map(x=>x.value)
+        const available=responses.filter(x=>Array.isArray(x.result?.events))
+        if(!available.length)return responses[0]??{jsonrpc:'2.0',id:request.id??null,error:{code:-32000,message:'Station events unavailable'}}
+        return {...available[0],result:{events:available.flatMap(x=>x.result.events)}}
       }
       const handler=handlers.get(request.params?.name)
       return handler?handler.rpc(request):{jsonrpc:'2.0',id:request.id??null,error:{code:-32602,message:'Unknown event'}}
     },
-    async close(){try{await question.close()}finally{await approval.close()}}}
+    async close(){
+      const results=await Promise.allSettled(active.map(source=>source.close()))
+      const failure=results.find(x=>x.status==='rejected')
+      if(failure)throw failure.reason
+    }}
 }

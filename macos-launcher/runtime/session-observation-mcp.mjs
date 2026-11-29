@@ -4,6 +4,7 @@ import { open } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { startStationTerminalEvents } from './station-dot-terminal-events.mjs'
+import { turnRefPattern } from './station-dot-paired-turn-events.mjs'
 
 const LOOPBACK = '127.0.0.1'
 const PATH = '/mcp'
@@ -49,6 +50,13 @@ const globalWatchTool = Object.freeze({
   description:'Poll bounded activity markers for one DSH session by native ID or an alias from list_active_sessions. Requires the paired Dot connection. Does not read conversation text or modify sessions.',
   inputSchema:{type:'object',properties:{session_id:{type:'string',pattern:ID.source,maxLength:128},after:{type:'integer',minimum:-1}},
     required:['session_id'],additionalProperties:false},
+})
+const turnResultTool = Object.freeze({
+  name:'get_turn_result',
+  description:'Read one recent DSH turn after a dsh.turn.ended notification, identified by its turn_ref. Owner-only. Returns bounded final assistant text and read-only current state; no transcript or mutation.',
+  inputSchema:{type:'object',properties:{turn_ref:{type:'string',pattern:turnRefPattern.source}},
+    required:['turn_ref'],additionalProperties:false},
+  annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
 })
 const approvedPromptTool = Object.freeze({
   name: 'send_approved_draft',
@@ -273,7 +281,7 @@ export async function startSessionObservation({ config, sessionController, obser
     }
     if (msg.method === 'ping') return respond({})
     if (msg.method === 'tools/list') return respond({tools:[tool,...(activeList?[activeTool]:[]),
-      ...(unarchivedList?[unarchivedTool]:[]),...(watchedHistory?[config.globalActiveList?globalWatchTool:watchTool]:[]),...(modern&&approvedPromptDelivery?[approvedPromptTool]:[])]})
+      ...(unarchivedList?[unarchivedTool]:[]),...(approval?.readTurnResult?[turnResultTool]:[]),...(watchedHistory?[config.globalActiveList?globalWatchTool:watchTool]:[]),...(modern&&approvedPromptDelivery?[approvedPromptTool]:[])]})
     if (msg.method !== 'tools/call') return error(r,id,-32601,'Method not found')
     if (modern && approvedPromptDelivery && msg.params?.name===approvedPromptTool.name) {
       const args=msg.params.arguments
@@ -291,6 +299,17 @@ export async function startSessionObservation({ config, sessionController, obser
       } catch {
         return error(r,id,-32000,'Approved delivery unavailable')
       }
+    }
+    if(approval?.readTurnResult&&msg.params?.name===turnResultTool.name){
+      const args=msg.params.arguments
+      if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==1||
+         typeof args.turn_ref!=='string'||!turnRefPattern.test(args.turn_ref))
+        return error(r,id,-32602,'Invalid turn reference')
+      try{
+        const result=await approval.readTurnResult(args.turn_ref,lifecycle.signal)
+        if(closed)return error(r,id,-32000,'Turn result unavailable')
+        return respond({content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result})
+      }catch{return error(r,id,-32000,'Turn result unavailable or expired')}
     }
     if(watchedHistory&&msg.params?.name===watchTool.name){
       const args=msg.params.arguments

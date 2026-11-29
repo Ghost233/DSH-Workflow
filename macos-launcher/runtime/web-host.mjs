@@ -9,6 +9,7 @@ import { redact } from './service-control.mjs'
 import { startStationDotFromHost } from './station-dot-loopback.mjs'
 import { loadObservationConfig, startSessionObservation } from './session-observation-mcp.mjs'
 import { startPairedStationApprovalEvents } from './station-dot-approval-events.mjs'
+import { pairedSessionAlias } from './station-dot-paired-turn-events.mjs'
 import { createStationPullTools } from './station-dot-pull-tools.mjs'
 import { loadStationDotTunnelConfig, openStationDotPromptHost } from './station-dot-host-config.mjs'
 import { dotSetupPreview, guidedPairing } from './station-dot-setup.mjs'
@@ -61,13 +62,13 @@ export async function serveWebHost({ resources, profile, receiptDirectory, overl
         if (closing) { prompt?.close(); return }
         observation = await startSessionObservation({
           config, sessionController:ctx.sessionController,
-          ...createStationPullTools(ctx, config),
+          ...createStationPullTools(ctx, {...config,notificationAlias:pairedForRead?pairedSessionAlias(config.bearer):undefined}),
           approvedPromptDelivery:prompt?.deliver,
           // The paired endpoint owns notification subscriptions; stale or missing
           // receiver configuration cannot disable the independent query tools.
           approvalEvents:pairedForRead&&config.globalActiveList===true?async()=> {
             try { return await startPairedStationApprovalEvents({ctx,directory:receiptDirectory,bearer:config.bearer,
-              report:(state,status)=>console.error('Station Dot '+(state.startsWith('interaction_')?'互动':'审批')+
+              report:(state,status)=>console.error('Station Dot '+(state.startsWith('interaction_')?'互动':state.startsWith('turn_')?'回合结束':'审批')+
                 '事件：'+state+(status===undefined?'':' HTTP '+status))}) }
             catch { console.error('Station Dot 通知未启用：接收端配置不可用。'); return null }
           }:undefined,

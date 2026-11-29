@@ -6,6 +6,7 @@ import {createStationMcpEvents} from './station-dot-mcp-events.mjs'
 import {createStationHttpsDelivery,createOfficialStationHttpsDelivery,isOfficialStationCallback} from './station-dot-https-delivery.mjs'
 import {openStationSubscriptionStore} from './station-dot-subscription-store.mjs'
 import {combineStationInteractionEvents,startPairedQuestionEvents} from './station-dot-question-events.mjs'
+import {startPairedTurnEvents} from './station-dot-paired-turn-events.mjs'
 
 export const APPROVAL_PENDING = 'dsh.approval.pending'
 const definition = {name:APPROVAL_PENDING, description:'A DSH session is waiting for an owner approval.',
@@ -43,14 +44,17 @@ export async function startPairedStationApprovalEvents({ctx,directory,bearer,rep
     acceptCallback:receiver?undefined:isOfficialStationCallback,
     transport:receiver?createStationHttpsDelivery({enabled:true,approval:receiver,budget:10000}):createOfficialStationHttpsDelivery(),
   }
-  const [approval,interaction]=await Promise.allSettled([
+  const [approval,interaction,turn]=await Promise.allSettled([
     startPairedNativeApprovalEvents({ctx,directory,bearer,...delivery,address:receiver?.address,report}),
     startPairedQuestionEvents({ctx,directory,bearer,...delivery,address:receiver?.address,
       report:(state,code)=>report('interaction_'+state,code)}),
+    startPairedTurnEvents({ctx,directory,bearer,...delivery,address:receiver?.address,
+      report:(state,code)=>report('turn_'+state,code)}),
   ])
   if(approval.status==='rejected'){try {report('source_unavailable')} catch {}}
   if(interaction.status==='rejected'){try {report('interaction_source_unavailable')} catch {}}
-  return combineStationInteractionEvents(approval.value,interaction.value)
+  if(turn.status==='rejected'){try {report('turn_source_unavailable')} catch {}}
+  return combineStationInteractionEvents(approval.value,interaction.value,turn.value)
 }
 
 async function startPairedNativeApprovalEvents({ctx,directory,bearer,callback,acceptCallback,address,transport,report}) {
