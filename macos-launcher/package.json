@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@deepseek-ai/dsh": "0.2.3-alpha.2"
+    "@deepseek-ai/dsh": "0.2.3-alpha.3"
   },
   "os": [
     "darwin"
@@ -13,8 +13,8 @@
     "arm64"
   ],
   "devDependencies": {
-    "@deepseek-ai/dsh-client-test-runtime": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-tool-testkit": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-client-test-runtime": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-tool-testkit": "0.2.3-alpha.3",
     "immer": "10.2.0",
     "jsdom": "29.1.1",
     "tsx": "4.23.13",

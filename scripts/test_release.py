@@ -225,6 +225,24 @@ print('unexpected gh operation',file=sys.stderr);sys.exit(2)
         self.pubspec.write_text('version: 0.2.4+1\n')
         self.assertIn('Flutter', self.cli('--dry-run').stderr)
 
+    def test_dmg_requires_verified_official_provenance_and_exact_filename(self):
+        pin_path = self.repo / 'macos-launcher/desktop-release.json'
+        official = {**self.desktop_pin, 'format': 'dmg',
+                    'url': self.desktop_pin['url'].removesuffix('.zip') + '.dmg',
+                    'digestSource': 'verified-official-download'}
+        for pin, passes in [(official, True),
+                            ({**official, 'digestSource': 'unverified'}, False),
+                            ({**official, 'url': official['url'].replace('download.deepseek.com', 'example.test')}, False),
+                            ({**official, 'url': self.desktop_pin['url']}, False)]:
+            with self.subTest(pin=pin):
+                pin_path.write_text(json.dumps(pin))
+                self.git('add', 'macos-launcher/desktop-release.json')
+                self.git('commit', '-m', 'DMG provenance fixture')
+                self.git('push', str(self.remote), 'main')
+                self.git('fetch', str(self.remote), 'main:refs/remotes/origin/main')
+                result = self.cli('--dry-run')
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+
     def test_npm_runtime_requires_the_exact_registry_integrity(self):
         integrity = 'sha512-' + base64.b64encode(hashlib.sha512(b'fixture').digest()).decode()
         runtime_path = self.repo / 'dsh-runtime.json'

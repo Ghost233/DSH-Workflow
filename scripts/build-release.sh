@@ -69,8 +69,11 @@ digest = hashlib.sha256()
 with asar.open('rb') as stream:
     for chunk in iter(lambda: stream.read(1024 * 1024), b''):
         digest.update(chunk)
-print(json.dumps({'version': pin['version'], 'sourceUrl': pin['url'], 'sourceSha512': pin['sha512'],
-                  'appAsarSha256': digest.hexdigest()}))
+report = {'version': pin['version'], 'sourceUrl': pin['url'], 'sourceSha512': pin['sha512'],
+          'appAsarSha256': digest.hexdigest()}
+if pin.get('format') == 'dmg':
+    report.update(sourceFormat='dmg', digestSource=pin['digestSource'])
+print(json.dumps(report))
 PY
 )"
 plugin_report="$(node macos-launcher/runtime/plugin-payload.mjs verify "$APP_PATH/Contents/Resources" "$REPO_ROOT")"

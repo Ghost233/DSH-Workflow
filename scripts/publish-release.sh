@@ -43,6 +43,8 @@ pin = json.loads(Path('macos-launcher/desktop-release.json').read_text())
 assert desktop.get('version') == pin['version'] == runtime['version'] \
     and desktop.get('sourceUrl') == pin['url'] and desktop.get('sourceSha512') == pin['sha512'] \
     and re.fullmatch(r'[0-9a-f]{64}', desktop.get('appAsarSha256', '')), 'manifest Desktop 交付记录不一致'
+if pin.get('format') == 'dmg':
+    assert desktop.get('sourceFormat') == 'dmg' and desktop.get('digestSource') == pin.get('digestSource') == 'verified-official-download', 'manifest 官方 DMG 摘要来源不一致'
 payload = value.get('pluginPayload', {})
 assert re.fullmatch(r'[0-9a-f]{64}', payload.get('sha256', '')), 'manifest 缺少插件本体交付校验'
 plugin_config = json.loads(Path('project-plugins.json').read_text())

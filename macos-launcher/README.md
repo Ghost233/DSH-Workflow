@@ -8,7 +8,7 @@ Station 生成启动覆盖配置并加载 `dsh-station-bridge`。桥接发布权
 
 ## macOS ARM64 构建
 
-默认构建使用 `dsh-runtime.json` 指定的 npm 版本和完整性摘要。`macos-launcher/package-lock.json` 固定生产依赖。构建校验两者一致，再用 `npm ci --omit=dev` 装配应用资源。`macos-launcher/desktop-release.json` 固定同版本的官方 ARM64 桌面包。构建验证官方签名与 SHA-512 后，在暂存副本中装配 Station 适配。
+默认构建使用 `dsh-runtime.json` 指定的 npm 版本和完整性摘要。`macos-launcher/package-lock.json` 固定生产依赖。构建校验两者一致，再用 `npm ci --omit=dev` 装配应用资源。`macos-launcher/desktop-release.json` 固定同版本的官方 ARM64 桌面包。构建验证官方签名与 SHA-512 后，在暂存副本中装配 Station 适配。 官方 ZIP 仍是默认输入；仅在同版本官方 ZIP 不可用时，允许固定已验证的官方 ARM64 DMG。该包的 SHA-512 来自下载并验签后的原始 DMG，不是 ZIP 更新清单的摘要。构建以只读方式挂载 DMG，复制并校验应用，不安装、不启动。
 
 先准备独立 Node 和 Flutter，再运行：
 

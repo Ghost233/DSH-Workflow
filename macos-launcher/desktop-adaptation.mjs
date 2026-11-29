@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { cp, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { dirname, join, relative } from 'node:path'
@@ -103,8 +103,14 @@ function adaptArchive(input, expectedHeaderHash) {
 
 export async function bundleStationDesktop({ archive, resources, staging, runtimeVersion }) {
   if (runtimeVersion !== pin.version) throw new Error('Official Desktop and DSH Host must use the same pinned version')
+  const format = pin.format ?? 'zip'
+  const officialUrl = `https://download.deepseek.com/dsh-desk/bin/mac-arm64/deepseek-harness-${pin.version}-mac-arm64.${format}`
+  if (!['zip', 'dmg'].includes(format) || pin.url !== officialUrl
+    || (format === 'dmg' && pin.digestSource !== 'verified-official-download')) {
+    throw new Error('Invalid official Desktop archive pin')
+  }
   if (!archive) {
-    archive = join(staging, 'official-desktop.zip')
+    archive = join(staging, `official-desktop.${format}`)
     await exec('/usr/bin/curl', ['--fail', '--location', '--silent', '--show-error', '--retry', '3',
       '--connect-timeout', '15', '--max-time', '600', '--output', archive, pin.url])
   }
@@ -113,12 +119,30 @@ export async function bundleStationDesktop({ archive, resources, staging, runtim
   for await (const bytes of createReadStream(archive)) hash.update(bytes)
   if (hash.digest('base64') !== pin.sha512) throw new Error('Official Desktop archive SHA-512 mismatch')
   const originals = join(staging, 'official-desktop')
-  await exec('/usr/bin/ditto', ['-x', '-k', archive, originals])
   const original = join(originals, 'DeepSeek Harness.app')
+  if (format === 'zip') {
+    await exec('/usr/bin/ditto', ['-x', '-k', archive, originals])
+  } else {
+    const mount = await mkdtemp(join(staging, 'desktop-image-'))
+    let attached = false
+    try {
+      await exec('/usr/bin/hdiutil', ['attach', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount, archive])
+      attached = true
+      const app = join(mount, 'DeepSeek Harness.app')
+      if (!(await lstat(app)).isDirectory()) throw new Error('Signed Desktop app is missing from official disk image')
+      await mkdir(originals)
+      await exec('/usr/bin/ditto', [app, original])
+    } finally {
+      if (attached) await exec('/usr/sbin/diskutil', ['eject', mount])
+    }
+  }
   if (!(await lstat(original)).isDirectory()) throw new Error('Official Desktop app is missing')
   await exec('/usr/bin/codesign', ['--verify', '--deep', '--strict', original])
   const { stderr } = await exec('/usr/bin/codesign', ['-dv', '--verbose=2', original])
   if (!stderr.split('\n').includes(`TeamIdentifier=${pin.signingTeam}`)) throw new Error('Official Desktop signing team mismatch')
+  const { stdout: appVersion } = await exec('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', join(original, 'Contents/Info.plist')])
+  const { stdout: appArch } = await exec('/usr/bin/lipo', ['-archs', join(original, 'Contents/MacOS/DeepSeek Harness')])
+  if (appVersion.trim() !== pin.version || appArch.trim() !== 'arm64') throw new Error('Official Desktop app version or architecture mismatch')
   const desktop = join(resources, 'DSH Desktop.app')
   await rename(original, desktop)
   const contents = join(desktop, 'Contents'), desktopResources = join(contents, 'Resources')
