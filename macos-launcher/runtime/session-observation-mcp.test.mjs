@@ -261,16 +261,23 @@ test('paired active-list aliases resolve for cursor history without exposing nat
  assert.deepEqual(calls,[id,id])
 })
 
-test('paired owner can page all non-archived persisted and live sessions without reading messages', async t=>{
+test('paired owner can page non-archived ordinary workspace sessions only, without reading messages', async t=>{
   const c={...await config(),sessions:[],globalActiveList:true}
   let reads=0
-  const archive={archivedSessionIds:['archived']}
+  const stored=Array.from({length:101},(_,i)=>'stored-'+i)
+  const firstWorkspace={sessionIds:['archived','running','subagent',...stored.slice(0,50)]}
+  const secondWorkspace={sessionIds:[...stored.slice(50),'running']}
+  const archive={archivedSessionIds:['archived'],list:()=>[firstWorkspace,secondWorkspace]}
   const sessionController={state(){throw Error('no individual state calls')},list(){
     reads++
     return {items:[
       {sessionId:'archived',title:'ARCHIVED_SECRET',running:false},
       {sessionId:'running',projections:{values:{title:'Running conversation'}},running:true,body:'PRIVATE_BODY'},
-      ...Array.from({length:101},(_,i)=>({sessionId:'stored-'+i,agentAvailable:false,running:false})),
+      {sessionId:'subagent',origin:'subagent',title:'CHILD_SECRET',running:false},
+      {sessionId:'orphan',title:'ORPHAN_SECRET',running:true},
+      ...stored.map((sessionId,i)=>({sessionId,agentAvailable:false,running:false,
+        ...(i===100?{parentSessionId:'running',title:'Ordinary fork'}:{})})),
+      {sessionId:'running',title:'DUPLICATE_SECRET',running:false},
     ]}
   }}
   const srv=await startSessionObservation({config:c,sessionController,
@@ -291,26 +298,32 @@ test('paired owner can page all non-archived persisted and live sessions without
   assert.equal(first.total,102)
   assert.equal(first.rows.length,100)
   assert.deepEqual(first.rows[0],{session_id:'running',title:'Running conversation',running:true})
-  assert.doesNotMatch(JSON.stringify(first),/ARCHIVED_SECRET|PRIVATE_BODY/)
+  assert.doesNotMatch(JSON.stringify(first),/ARCHIVED_SECRET|PRIVATE_BODY|CHILD_SECRET|ORPHAN_SECRET|DUPLICATE_SECRET/)
   const second=(await rpc('tools/call',params({cursor:first.next_cursor}))).result.structuredContent
   assert.equal(second.rows.length,2)
   assert.equal(second.rows[0].running,false)
+  assert.deepEqual(second.rows.at(-1),{session_id:'stored-100',title:'Ordinary fork',running:false})
   assert.equal(second.next_cursor,null)
   assert.equal(second.captured_at,first.captured_at)
   assert.equal(reads,1)
+  secondWorkspace.sessionIds=secondWorkspace.sessionIds.filter(id=>id!=='stored-100')
+  assert.equal((await rpc('tools/call',params({cursor:first.next_cursor}))).error.code,-32602)
+  secondWorkspace.sessionIds.push('stored-100')
   archive.archivedSessionIds=['archived','stored-100']
   assert.equal((await rpc('tools/call',params({cursor:first.next_cursor}))).error.code,-32602)
   assert.equal((await rpc('tools/call',params({cursor:'bad'}))).error.code,-32602)
 })
 
-test('unarchived list does not silently return unfiltered entries when archive information is unavailable', async t=>{
+test('unarchived list fails closed when workspace membership is unavailable', async t=>{
   const c={...await config(),sessions:[],globalActiveList:true}
-  const sessionController={state:()=>null,list:()=>{throw Error('should not query without archive state')}}
+  let reads=0
+  const sessionController={state:()=>null,list:()=>{reads++;return {items:[]}}}
   const srv=await startSessionObservation({config:c,sessionController,
-    ...createStationPullTools({sessionController,workspaceRegistry:{}},c)})
+    ...createStationPullTools({sessionController,workspaceRegistry:{archivedSessionIds:[]}},c)})
   t.after(()=>srv.close())
   const result=await fetch('http://127.0.0.1:'+c.port+'/mcp',{method:'POST',
     headers:{authorization:'Bearer '+c.bearer,'content-type':'application/json',accept:'application/json, text/event-stream'},
     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'list_unarchived_sessions'}})})
   assert.equal((await result.json()).error.code,-32000)
+  assert.equal(reads,0)
 })

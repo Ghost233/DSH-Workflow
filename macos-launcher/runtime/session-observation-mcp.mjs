@@ -33,7 +33,7 @@ const activeTool = Object.freeze({
 })
 const unarchivedTool = Object.freeze({
   name:'list_unarchived_sessions',
-  description:'List non-archived DSH sessions, including those not running. Owner-only, read-only; use next_cursor for the same snapshot. Does not return messages.',
+  description:'List non-archived ordinary DSH sessions in registered workspaces, including those not running. Excludes subagents and unassigned sessions. Owner-only, read-only; next_cursor continues the same snapshot. No messages.',
   inputSchema:{type:'object',properties:{cursor:{type:'string',pattern:'^[a-f0-9]{32}\\.[1-9][0-9]{0,6}$'}},additionalProperties:false},
   annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
 })
