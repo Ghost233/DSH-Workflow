@@ -1,3 +1,4 @@
+import {TURN_ENDED} from './station-dot-paired-turn-events.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash, randomUUID} from 'node:crypto'
@@ -127,7 +128,8 @@ test('official enrollment accepts a verified subscriber-selected callback, prese
 async function pairedFixture(t){
   const directory=await realpath(await mkdtemp(join(tmpdir(),'station-dot-events-')))
   const bearer='p'.repeat(43), reports=[]
-  const ctx={on(){return ()=>{}},typertGateway:{getPendingRemoteEvents:()=>[]}}
+  const ctx={on(){return ()=>{}},typertGateway:{getPendingRemoteEvents:()=>[]},
+    sessionController:{events(){throw Error('unexpected history read')},state(){throw Error('unexpected state read')}}}
   let events
   t.after(async()=>{try{await events?.close()}finally{await rm(directory,{recursive:true,force:true})}})
   return {directory,bearer,reports,async start(){
@@ -157,7 +159,7 @@ test('legacy pinned approval receipt is restored when the interaction receipt ha
   }
   const events=await fixture.start()
   const call=(method,params)=>events.rpc({jsonrpc:'2.0',id:1,method,params})
-  assert.deepEqual((await call('events/list')).result.events.map(event=>event.name),[APPROVAL_PENDING])
+  assert.deepEqual((await call('events/list')).result.events.map(event=>event.name),[APPROVAL_PENDING,TURN_ENDED])
   assert.deepEqual(fixture.reports,['interaction_source_unavailable'])
   const unsubscribe={name:APPROVAL_PENDING,arguments:{},delivery:{mode:'webhook',url:receiver.url}}
   assert.equal((await call('events/unsubscribe',{...unsubscribe,delivery:{mode:'webhook',url:'https://other.example.com/'}})).error.code,-32602)
@@ -174,6 +176,6 @@ test('an unavailable legacy subscription store does not disable the interaction 
   await writeFile(join(fixture.directory,'station-dot-approval-'+key.toString('hex').slice(0,24)),'invalid')
   const events=await fixture.start()
   const response=await events.rpc({jsonrpc:'2.0',id:1,method:'events/list'})
-  assert.deepEqual(response.result.events.map(event=>event.name),[INTERACTION_PENDING])
+  assert.deepEqual(response.result.events.map(event=>event.name),[INTERACTION_PENDING,TURN_ENDED])
   assert.deepEqual(fixture.reports,['source_unavailable'])
 })

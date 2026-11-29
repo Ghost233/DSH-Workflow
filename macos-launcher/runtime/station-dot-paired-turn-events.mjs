@@ -7,7 +7,7 @@ import {openStationSubscriptionStore} from './station-dot-subscription-store.mjs
 export const TURN_ENDED='dsh.turn.ended'
 export const turnRefPattern=/^evt_[0-9a-f]{64}$/
 const sessionIdPattern=/^[A-Za-z0-9_-]{1,128}$/
-const retentionMs=20*60*1000, maxRows=128
+const retentionMs=20*60*1000, maxRows=128, maxTailEvents=240
 const retryable=new Set([408,409,429,500,502,503,504])
 const definition={name:TURN_ENDED,description:'A registered, non-archived DSH session turn ended.',
   delivery:['webhook'],inputSchema:{type:'object',properties:{},additionalProperties:false},
@@ -123,14 +123,17 @@ function startPairedTurnSource({ctx,key,principal,aliasFor,transport,callback,ac
     reading=true
     const signal=AbortSignal.any([lifecycle,AbortSignal.timeout(3000)])
     const read=Promise.resolve().then(()=>Promise.all([
-      ctx.sessionController.events({address:{kind:'session',sessionId:row.id},throughSeq:row.seq,maxMessages:24},signal),
+      ctx.sessionController.events({address:{kind:'session',sessionId:row.id},throughSeq:row.seq,maxMessages:4},signal),
       ctx.sessionController.state({sessionId:row.id},signal),
     ])).then(([page,state])=>{
       signal.throwIfAborted()
-      if(closed||!allowed(row.id)||page?.cursor!==row.seq||!Array.isArray(page.records)||page.records.length>24||
-         !page.records.some(r=>r.event?.seq===row.seq&&r.event.type==='turn/end'&&r.event.data?.turn===row.turn))
+      const end=Array.isArray(page?.records)?page.records.at(-1)?.event:undefined
+      if(closed||!allowed(row.id)||page?.cursor!==row.seq||
+         end?.seq!==row.seq||end.type!=='turn/end'||end.data?.turn!==row.turn)
         throw Error('turn_result_unavailable')
-      const summary=finalText(page.records,row.turn)
+      // The DSH budget counts messages, not events. A legitimate page can
+      // include many tool and runtime records; inspect only its bounded tail.
+      const summary=finalText(page.records.slice(-maxTailEvents),row.turn)
       return {session_id:row.id,turn:row.turn,ended_at:row.endedAt,outcome:row.outcome,
         running:typeof state?.running==='boolean'?state.running:null,
         queued:Array.isArray(state?.queue)?state.queue.length>0:null,

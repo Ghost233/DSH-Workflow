@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {mkdtemp,rm} from 'node:fs/promises'
+import {mkdtemp,realpath,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {startPairedTurnEvents,pairedSessionAlias,TURN_ENDED} from './station-dot-paired-turn-events.mjs'
 
 test('paired Station sends one end event and reads only the matching turn',async t=>{
-  const directory=await mkdtemp(join(tmpdir(),'station-turn-events-'))
+  const directory=await realpath(await mkdtemp(join(tmpdir(),'station-turn-events-')))
   t.after(()=>rm(directory,{force:true,recursive:true}))
   const bearer='test-only-pairing-bearer'
   const callback='https://receiver.example.com/mcp'
   const stamp=Date.now()
-  const terminal={type:'turn/end',seq:12,time:stamp,data:{turn:3,reason:{kind:'completed'}}}
+  const terminal={type:'turn/end',seq:52,time:stamp,data:{turn:3,reason:{kind:'completed'}}}
   let fire,resolvePush
   const push=new Promise(r=>{resolvePush=r})
   const payloads=[]
@@ -21,12 +21,13 @@ test('paired Station sends one end event and reads only the matching turn',async
     sessionController:{
       events({address,throughSeq,maxMessages}){
         assert.deepEqual(address,{kind:'session',sessionId:'owner-turn'})
-        assert.equal(throughSeq,12);assert.equal(maxMessages,24)
-        return {cursor:12,records:[
+        assert.equal(throughSeq,52);assert.equal(maxMessages,4)
+        return {cursor:52,records:[
           {event:{type:'user/message',seq:10,data:{turn:3,message:{content:[{type:'text',text:'private prompt'}]}}}},
           {event:{type:'assistant/message',seq:11,data:{turn:3,message:{content:[
             {type:'text',text:'Implemented the requested change.'},{type:'thinking',text:'private thinking'}]}}}},
-          {event:terminal},
+          ...Array.from({length:40},(_,i)=>({type:'event',event:{type:'tool/result',seq:12+i,data:{turn:3}}})),
+          {type:'event',event:terminal},
         ]}
       },
       state(){return {running:false,queue:[],pendingInput:[]}},
