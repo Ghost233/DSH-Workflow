@@ -65,8 +65,8 @@ class Release:
         if app.get("name") != "dsh-workflow-macos-runtime":
             raise ReleaseError("当前工作区不是 Ghost DSH Station")
         version = app.get("version", "")
-        if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version):
-            raise ReleaseError("macos-launcher/package.json 必须使用纯 X.Y.Z 版本")
+        if not re.fullmatch(r"(0|[1-9][0-9]*)\.[0-9]\.[0-9]", version):
+            raise ReleaseError("macos-launcher/package.json 必须使用纯 X.Y.Z 版本，minor 和 patch 为 0–9")
         lock = json.loads((ROOT / "macos-launcher/package-lock.json").read_text())
         locked_app = lock.get("packages", {}).get("", {})
         if lock.get("version") != version or locked_app.get("version") != version:

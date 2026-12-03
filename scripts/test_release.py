@@ -176,7 +176,7 @@ print('unexpected gh operation',file=sys.stderr);sys.exit(2)
         self.git("tag", "-a", "macos-v0.2.5", "-m", "existing")
         self.git("push", str(self.remote), "macos-v0.2.5")
         self.assertIn("已推送", self.cli("--dry-run").stderr)
-        for value in ("0.2.5+1", "0.2.5-beta", "01.2.5"):
+        for value in ("0.2.5+1", "0.2.5-beta", "01.2.5", "0.10.0", "0.9.10"):
             self.version(value)
             self.assertIn("版本", self.cli("--dry-run").stderr)
 
@@ -186,18 +186,21 @@ print('unexpected gh operation',file=sys.stderr);sys.exit(2)
         self.git("commit", "-m", "local only")
         self.assertIn("实际远端", self.cli("--dry-run").stderr)
 
-    def test_retry_cannot_move_a_tag_and_minor_rollover_is_manual(self):
+    def test_retry_cannot_move_a_tag_and_major_rollover_is_manual(self):
         self.git("tag", "-a", "macos-v0.2.5", "HEAD~1", "-m", "wrong target")
         self.assertIn("不移动", self.cli("--retry-tag").stderr)
         self.git("tag", "-d", "macos-v0.2.5")
-        self.version("0.10.0")
+        previous_tag = "macos-v0.9.9"
+        self.git("tag", "-a", previous_tag, "-m", "previous release")
+        self.git("push", str(self.remote), previous_tag)
+        self.version("1.0.0")
         self.git("add", "macos-launcher")
         self.git("commit", "-m", "manual rollover")
         self.git("push", str(self.remote), "main")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         result = self.cli("--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("macos-v0.10.0", result.stdout)
+        self.assertIn("macos-v1.0.0", result.stdout)
 
     def test_version_bindings_reject_stale_inputs_and_preserve_files(self):
         paths = {

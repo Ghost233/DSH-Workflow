@@ -16,7 +16,7 @@ step() { echo "build-local-release: $*"; }
 
 APP_VERSION="$(node -p "require('./macos-launcher/package.json').version")"
 DSH_VERSION="$(node -p "require('./dsh-runtime.json').version")"
-[[ "$APP_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "应用版本不是纯 x.y.z：$APP_VERSION"
+[[ "$APP_VERSION" =~ ^(0|[1-9][0-9]*)\.[0-9]\.[0-9]$ ]] || fail "应用版本须为纯 x.y.z，minor 和 patch 为 0–9：$APP_VERSION"
 TAG="macos-v$APP_VERSION"
 step "应用 $APP_VERSION / DSH $DSH_VERSION / tag $TAG"
 
