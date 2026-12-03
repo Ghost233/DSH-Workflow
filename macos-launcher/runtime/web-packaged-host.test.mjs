@@ -43,11 +43,14 @@ async function checkRepositoryGh(ctx, root, signal) {
     const [mainAgent, nestedAgent] = handles.map(handle => handle.agent)
     const policy = { mode: 'workspace-write', workspaceRoot: main }
     const spec = ctx.shell.resolve({ command: 'true', workdir: nested, sandboxPolicy: policy,
+      env: { GH_TOKEN: 'fixture', GITHUB_TOKEN: 'fixture' },
       dshEnv: { DSH_SHELL: '1', DSH_SESSION_ID: mainAgent.id },
     })
     assert.deepEqual(spec.sandboxPolicy, policy)
     assert.equal(spec.workdir, nested)
     assert.equal(spec.env.GH_CONFIG_DIR, join(profileDir, 'MainAccount'))
+    assert.equal(spec.env.GH_TOKEN, '')
+    assert.equal(spec.env.GITHUB_TOKEN, '')
     // The test runner can already be confined by macOS, which prohibits nested sandbox-exec.
     for (const { agent } of handles) ctx.permissionPresets.set(agent.session, 'danger-full-access')
     const command = 'printenv GH_CONFIG_DIR || printf unset'
@@ -59,6 +62,29 @@ async function checkRepositoryGh(ctx, root, signal) {
     assert.equal(nestedResult.exitCode, 0, JSON.stringify(nestedResult))
     assert.equal(mainResult.stdout.text.trim(), join(profileDir, 'MainAccount'))
     assert.equal(nestedResult.stdout.text.trim(), join(profileDir, 'NestedAccount'))
+    const missingProfile = join(profileDir, 'MissingAccount')
+    await writeFile(join(nested, '.ghswitch'), 'MissingAccount\n')
+    const missingAccount = await run(nestedAgent, 'bash', args)
+    assert.equal(missingAccount.exitCode, 0, JSON.stringify(missingAccount))
+    assert.equal(missingAccount.stdout.text.trim(), missingProfile)
+    await writeFile(join(nested, '.ghswitch'), 'NestedAccount\n')
+    const terminalProfile = async agent => {
+      const terminal = await agent.ctx.get('subprocess').spawnTerminal({
+        argv: ['/bin/sh', '-c', 'printf "%s|%s|%s" "$GH_CONFIG_DIR" "$GH_TOKEN" "$GITHUB_TOKEN"'],
+        cwd: nested, rows: 10, cols: 120, terminalType: 'xterm', graceMs: 500, signal,
+        env: { DSH_SESSION_ID: agent.id, GH_TOKEN: 'fixture', GITHUB_TOKEN: 'fixture' },
+      })
+      try {
+        let text = ''
+        for await (const chunk of terminal.output) text += chunk.toString()
+        assert.equal((await terminal.done).exitCode, 0)
+        return text
+      } finally {
+        await terminal.terminate()
+      }
+    }
+    const terminalProfiles = await Promise.all([terminalProfile(mainAgent), terminalProfile(nestedAgent)])
+    assert.deepEqual(terminalProfiles, ['MainAccount', 'NestedAccount'].map(login => join(profileDir, login) + '||'))
     const bg = await run(mainAgent, 'bash', { ...args, run_in_background: true })
     assert.equal(bg.kind, 'background')
     const output = await run(mainAgent, 'job_output', { job_id: bg.jobId, wait: true })
@@ -72,6 +98,11 @@ async function checkRepositoryGh(ctx, root, signal) {
     handles.push(linked)
     const linkedSpec = ctx.shell.resolve({ command: 'true', dshEnv: { DSH_SHELL: '1', DSH_SESSION_ID: linked.agent.id } })
     assert.equal(linkedSpec.env.GH_CONFIG_DIR, join(profileDir, 'MainAccount'))
+    await writeFile(join(worktree, '.gitignore'), '/.ghswitch\n')
+    await writeFile(join(worktree, '.ghswitch'), 'NestedAccount\n')
+    assert.equal(await terminalProfile(linked.agent), join(profileDir, 'NestedAccount') + '||')
+    await writeFile(join(worktree, '.ghswitch'), 'MissingAccount\n')
+    assert.equal(await terminalProfile(linked.agent), missingProfile + '||')
     execFileSync('git', ['-C', main, 'add', '--force', '--', '.ghswitch'])
     const tracked = await run(mainAgent, 'bash', args)
     assert.equal(tracked.exitCode, 0, JSON.stringify(tracked))

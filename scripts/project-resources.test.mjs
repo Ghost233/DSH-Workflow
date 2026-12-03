@@ -40,6 +40,8 @@ test('the project layer ships the account skill and leaves independently release
   assert.equal(bridge.exports['.'], './macos-launcher/runtime/station-bridge.mjs')
   assert.ok(staged.members['macos-launcher/runtime/station-bridge.mjs'])
   assert.match(staged.members['macos-launcher/runtime/station-gh-bash.mjs']?.sha256 ?? '', /^[0-9a-f]{64}$/)
+  assert.match(staged.members['macos-launcher/runtime/station-github-account.mjs']?.sha256 ?? '', /^[0-9a-f]{64}$/)
+  assert.match(staged.members['macos-launcher/runtime/station-gh-subprocess.mjs']?.sha256 ?? '', /^[0-9a-f]{64}$/)
   const githubCatalog = JSON.parse(await readFile(join(workflow, 'profile-github-plugins.json'), 'utf8'))
   assert.ok(githubCatalog.some(item => item.package === 'dsh-ghost-home-repo'))
   assert.ok(staged.members['profile-github-plugins.json']?.sha256)

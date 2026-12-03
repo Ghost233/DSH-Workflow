@@ -5,13 +5,13 @@ description: 为仓库固定 Git/GitHub 账号：写仓库本地提交身份与 
 
 # 配置仓库 Git/GitHub 账号
 
-本 skill 把一个仓库的 Git/GitHub 身份收敛到仓库自身：提交身份与 HTTPS 推认证写入 `.git/config`，账号声明写入仓库根被忽略的单行 `.ghswitch`，凭据复用 `${XDG_CONFIG_HOME:-$HOME/.config}/gh-profiles/<登录名>`。Station 的 DSH 原生 Bash 从会话主仓库读取声明并注入 `GH_CONFIG_DIR`。Codex 侧生成项目 `.codex/config.toml`。默认 gh 配置、Git 全局配置、remote 地址和其他仓库的选择保持不变。
+本 skill 把一个仓库的 Git/GitHub 身份收敛到仓库自身：提交身份与 HTTPS 推认证写入 `.git/config`，账号声明写入仓库根被忽略的单行 `.ghswitch`，凭据复用 `${XDG_CONFIG_HOME:-$HOME/.config}/gh-profiles/<登录名>`。Codex 侧生成项目 `.codex/config.toml`。默认 gh 配置、Git 全局配置、remote 地址和其他仓库的选择保持不变。
 
 ## 适用范围
 
 - 用户要求为某个仓库固定 GitHub 账号，或切换该仓库使用的账号。
 - 仓库已有 `.ghswitch`，需要按声明重新同步提交身份与推认证。
-- 只在 GitHub.com 与 HTTPS remote 范围内工作；SSH remote 只报告，不迁移协议；gitlab 等其他 host 与交互式终端不在覆盖范围。
+- 适用于 GitHub.com 与 HTTPS remote。SSH remote 报告独立认证方式。
 
 ## 安全基线
 
@@ -85,14 +85,14 @@ git -C "$project_root" ls-files -- .ghswitch     # 必须为空
 
 ### DSH（`DSH_SESSION_ID` 非空）
 
-在以目标仓库为工作区打开的 Station 会话中，用原生 Bash 执行：
+在以目标仓库为工作区打开的 Station 会话中，用原生 Bash 或新开的侧栏终端执行：
 
 ```bash
 printenv GH_CONFIG_DIR
 gh api --hostname github.com user --jq .login
 ```
 
-输出应分别等于第 2 步验证过的账号目录和登录名。Station 依据会话的工作区寻找主仓库，临时 `cd` 或 Bash 的 `workdir` 都不会切换账号。同一仓库的链接 worktree 可声明自己的账号，缺少声明时沿用主工作区的声明。若当前会话是在其它仓库中打开的，到目标仓库的 Station 会话核对。若主仓库正确但环境未生效，检查声明和账号目录是否有效、Station 是否包含内置注入插件，并报告实际结果。DSH 分支只使用已有仓库声明和账号目录。
+输出应分别等于第 2 步验证过的账号目录和登录名。Station 按会话打开的仓库选择账号，链接 worktree 优先使用自己的声明，缺少文件时沿用主检出。Bash 每次调用解析账号，侧栏终端在创建时解析，兼容版本的 Home Repo Issue 工具使用发起会话的账号。若结果与声明不同，核对工作区、声明和账号目录，以及 Station 的账号注入版本。官方 Forge 使用服务端的 GitHub CLI 配置。
 
 ### Codex（`DSH_SESSION_ID` 为空）
 
