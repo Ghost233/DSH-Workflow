@@ -68,7 +68,7 @@ async function legacy(directory) {
   const current=await readStationDotPairing(directory).catch(()=>null)
   const transport=current?.transport ?? await loadStationDotTunnelConfig(join(directory,'station-dot-tunnel.json')).catch(()=>null)
   if(!transport)return {transport:null,existing:[]}
-  return {transport,existing:current?.observation.sessions.map(s=>s.id)??[], paired:current?.observation.globalActiveList===true, directPromptEnabled:current?.directPromptEnabled===true}
+  return {transport,existing:current?.observation.sessions.map(s=>s.id)??[], paired:current?.observation.globalActiveList===true}
 }
 
 async function observedOptions(directory,{home=process.env.HOME,brewPrefixes=prefixes}={}) {
@@ -85,7 +85,7 @@ async function observedOptions(directory,{home=process.env.HOME,brewPrefixes=pre
   }
   const keyPath=home?join(home,'.config/tunnel-client/runtime.key'):null
   const reusable=typeof keyPath==='string'&&auth.test((await localFile(keyPath,260).catch(()=>'' )).trim())
-  return {usable,binary,inferred,reusable,keyPath,existing:prev.existing,paired:prev.paired,directPromptEnabled:prev.directPromptEnabled}
+  return {usable,binary,inferred,reusable,keyPath,existing:prev.existing,paired:prev.paired}
 }
 
 export async function localSessionOptions(controller) {
@@ -109,7 +109,7 @@ export async function dotSetupPreview(directory,controller,options) {
   const rows=await localSessionOptions(controller)
   const approved=new Set(d.existing)
   return {clientAvailable:Boolean(d.binary||d.usable),keyAvailable:Boolean(d.usable||d.reusable),
-    tunnelId:d.inferred, paired:d.paired===true, directPromptEnabled:d.directPromptEnabled===true, sessions:rows.map(row=>({...row,selected:approved.has(row.id)}))}
+    tunnelId:d.inferred, paired:d.paired===true, sessions:rows.map(row=>({...row,selected:approved.has(row.id)}))}
 }
 
 async function readTrustedFile(path, maximum, executable=false, prefixOnly=false) {

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { setStationDirectPrompt } from './station-dot-pairing.mjs'
 import { verifyDotMcpReady } from './dsh-dot-tunnel-lifecycle.mjs'
 import { writePairedPromptGrant } from './station-dot-paired-prompt.mjs'
 import { test } from 'node:test'
@@ -225,8 +224,8 @@ test('the Web Host reads an existing global pairing and exposes both events with
  const defaultNames=(await call('tools/list')).result.tools.map(x=>x.name)
  assert.ok(defaultNames.includes('send_approved_draft'))
  assert.ok(!defaultNames.includes('send_scoped_test_prompt'))
- assert.ok(!defaultNames.includes('send_owner_prompt'))
- assert.ok(!defaultNames.includes('get_owner_prompt_receipt'))
+ assert.ok(defaultNames.includes('send_owner_prompt'))
+ assert.ok(defaultNames.includes('get_owner_prompt_receipt'))
  const draft='隔离测试：对指定会话只投递一次。', requestId=randomUUID()
  const args={name:'send_approved_draft',arguments:{session_id:target,request_id:requestId,draft}}
  assert.ok((await call('tools/call',args)).error)
@@ -411,7 +410,7 @@ test('unarchived list fails closed when workspace membership is unavailable', as
   assert.equal(reads,0)
 })
 
-test('owner enables direct messaging for registered ordinary sessions; receipt is read-only and durable',async t=>{
+test('paired owner can directly message registered ordinary sessions by default; receipt is read-only and durable',async t=>{
  const c={...(await config()),globalActiveList:true,sessions:[]}
  const receiptDirectory=await realpath(await mkdtemp(join(tmpdir(),'station-owner-web-')))
  const target='session-ordinary', other='session-second', archived='session-archived', child='session-child'
@@ -447,11 +446,6 @@ test('owner enables direct messaging for registered ordinary sessions; receipt i
  const read=async(a)=> (await rpc('tools/call',receipt,a)).result.structuredContent.state
  const deliver=async(a)=> (await rpc('tools/call',send,a)).result.structuredContent.state
  await start()
- assert.ok((await rpc('tools/call',send,first)).error)
- await host.stop()
- await assert.rejects(setStationDirectPrompt(receiptDirectory,'true'))
- await setStationDirectPrompt(receiptDirectory,true)
- await start()
  const descriptors=(await rpc('tools/list')).result.tools
  assert.equal(descriptors.find(t=>t.name===send).annotations.readOnlyHint,false)
  assert.equal(descriptors.find(t=>t.name===receipt).annotations.readOnlyHint,true)
@@ -477,15 +471,15 @@ test('owner enables direct messaging for registered ordinary sessions; receipt i
  assert.equal(inbox.length,2)
  await host.stop()
  lost=false
+ // An already opted-in 1.0.3 pairing upgrades without saving settings again.
+ await writeFile(join(receiptDirectory,'station-dot-pairing.json'),JSON.stringify({
+   observation:c,transport:{directory:receiptDirectory,tunnelId:'tunnel_'+'a'.repeat(32),clientSha256:'a'.repeat(64)},
+   directPromptEnabled:true,
+ }),{mode:0o600})
  await start()
+ assert.ok((await rpc('tools/list')).result.tools.some(tool=>tool.name===send))
  assert.equal(await read(first),'inbox_accepted')
  assert.equal(await read(second),'delivery_unconfirmed')
  assert.equal(await deliver(second),'delivery_unconfirmed')
- assert.equal(inbox.length,2)
- await host.stop()
- await setStationDirectPrompt(receiptDirectory,false)
- await start()
- assert.ok((await rpc('tools/call',send,create())).error)
- assert.ok((await rpc('tools/call',receipt,first)).error)
  assert.equal(inbox.length,2)
 })

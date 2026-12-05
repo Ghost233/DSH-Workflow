@@ -1,3 +1,4 @@
+import 'package:dsh_workflow_launcher/dot_guided_setup_dialog.dart';
 import 'package:dsh_workflow_launcher/launcher_controller.dart';
 import 'package:dsh_workflow_launcher/main.dart';
 import 'package:dsh_workflow_launcher/native_bridge.dart';
@@ -41,6 +42,43 @@ class UiNative extends NativeBridge {
 }
 
 void main() {
+  testWidgets('paired Dot dialog contains no separate direct-send setting', (
+    tester,
+  ) async {
+    Map<String, Object?>? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              result = await showDialog<Map<String, Object?>>(
+                context: context,
+                builder: (_) => DotGuidedSetupDialog(
+                  native: UiNative(),
+                  load: () async => {
+                    'clientAvailable': true,
+                    'keyAvailable': true,
+                    'paired': true,
+                    'tunnelId': 'tunnel_0123456789abcdef0123456789abcdef',
+                  },
+                ),
+              );
+            },
+            child: const Text('配置连接'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('配置连接'));
+    await tester.pumpAndSettle();
+    expect(find.text('配置 Dot 连接'), findsOneWidget);
+    expect(find.text('允许已配对的 Dot 发送会话消息'), findsNothing);
+    expect(find.text('保存配对'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(result, isNull);
+  });
+
   testWidgets('management exposes Web without Desktop controls', (
     tester,
   ) async {
