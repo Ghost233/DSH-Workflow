@@ -76,6 +76,11 @@ const pairedPromptTool = Object.freeze({
     draft:{type:'string',maxLength:4096}},
     required:['session_id','request_id','draft'],additionalProperties:false},
 })
+const directTestPromptTool = Object.freeze({
+  ...pairedPromptTool,
+  name:'send_scoped_test_prompt',
+  description:'Queue a prompt to the single isolated DSH test session explicitly enabled for this pairing. Requires an explicit request from the owner; not for live work or automatic dispatch.',
+})
 function approvedPromptArgs(a, paired) {
   const target=paired?'session_id':'session_label'
   return a && typeof a==='object' && !Array.isArray(a) &&
@@ -175,7 +180,7 @@ async function readRequest(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-export async function startSessionObservation({ config, sessionController, observeTurnEnds, activeList, unarchivedList, terminalEvents, approvalEvents, watchedHistory, approvedPromptDelivery, pairedPromptTarget=false }) {
+export async function startSessionObservation({ config, sessionController, observeTurnEnds, activeList, unarchivedList, terminalEvents, approvalEvents, watchedHistory, approvedPromptDelivery, pairedPromptTarget=false, directTestPromptDelivery }) {
   config = validateObservationConfig(config)
   if (typeof sessionController?.state !== 'function') throw new Error('observation_source_unavailable')
   if(activeList!==undefined&&(typeof activeList?.begin!=='function'||typeof activeList?.page!=='function'))
@@ -183,6 +188,8 @@ export async function startSessionObservation({ config, sessionController, obser
   if(watchedHistory!==undefined&&typeof watchedHistory!=='function')throw new Error('watch_source_unavailable')
   if(approvedPromptDelivery!==undefined&&typeof approvedPromptDelivery!=='function')
     throw new Error('isolated_prompt_source_unavailable')
+  if(directTestPromptDelivery!==undefined&&(typeof directTestPromptDelivery!=='function'||!pairedPromptTarget||config.globalActiveList!==true))
+    throw new Error('direct_test_prompt_scope_unavailable')
   if(unarchivedList!==undefined&&(config.globalActiveList!==true||typeof unarchivedList!=='function'))
     throw new Error('unarchived_list_scope_unavailable')
   let activeInFlight=false, watchInFlight=false
@@ -291,15 +298,18 @@ export async function startSessionObservation({ config, sessionController, obser
     }
     if (msg.method === 'ping') return respond({})
     if (msg.method === 'tools/list') return respond({tools:[tool,...(activeList?[activeTool]:[]),
-      ...(unarchivedList?[unarchivedTool]:[]),...(approval?.readTurnResult?[turnResultTool]:[]),...(watchedHistory?[config.globalActiveList?globalWatchTool:watchTool]:[]),...(modern&&approvedPromptDelivery?[pairedPromptTarget?pairedPromptTool:approvedPromptTool]:[])]})
+      ...(unarchivedList?[unarchivedTool]:[]),...(approval?.readTurnResult?[turnResultTool]:[]),...(watchedHistory?[config.globalActiveList?globalWatchTool:watchTool]:[]),...(modern&&approvedPromptDelivery?[pairedPromptTarget?pairedPromptTool:approvedPromptTool]:[]),...(modern&&directTestPromptDelivery?[directTestPromptTool]:[])]})
     if (msg.method !== 'tools/call') return error(r,id,-32601,'Method not found')
-    if (modern && approvedPromptDelivery && msg.params?.name===approvedPromptTool.name) {
+    const directTest=msg.params?.name===directTestPromptTool.name
+    const deliver=directTest?directTestPromptDelivery:msg.params?.name===approvedPromptTool.name?approvedPromptDelivery:null
+    if (modern && deliver) {
       const args=msg.params.arguments
-      if(!approvedPromptArgs(args,pairedPromptTarget))return error(r,id,-32602,'Invalid params')
-      const target=pairedPromptTarget?args.session_id:selections.find(row=>row.label===args.session_label)?.id
+      const paired=directTest||pairedPromptTarget
+      if(!approvedPromptArgs(args,paired))return error(r,id,-32602,'Invalid params')
+      const target=paired?args.session_id:selections.find(row=>row.label===args.session_label)?.id
       if(!target||closed)return error(r,id,-32000,'Approved delivery unavailable')
       try {
-        const value=await approvedPromptDelivery({sessionId:target,requestId:args.request_id,
+        const value=await deliver({sessionId:target,requestId:args.request_id,
           draft:args.draft,signal:lifecycle.signal})
         if(closed||value?.requestId!==args.request_id ||
            !['inbox_accepted','delivery_unconfirmed','not_sent','in_progress'].includes(value?.state))

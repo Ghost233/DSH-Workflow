@@ -220,12 +220,71 @@ test('the Web Host reads an existing global pairing and exposes both events with
   return (await fetch('http://127.0.0.1:'+c.port+'/mcp',{method:'POST',headers,
     body:JSON.stringify({jsonrpc:'2.0',id:2,method,params})})).json()
  }
- assert.ok((await call('tools/list')).result.tools.some(x=>x.name==='send_approved_draft'))
+ const defaultNames=(await call('tools/list')).result.tools.map(x=>x.name)
+ assert.ok(defaultNames.includes('send_approved_draft'))
+ assert.ok(!defaultNames.includes('send_scoped_test_prompt'))
  const draft='隔离测试：对指定会话只投递一次。', requestId=randomUUID()
  const args={name:'send_approved_draft',arguments:{session_id:target,request_id:requestId,draft}}
  assert.ok((await call('tools/call',args)).error)
  await writePairedPromptGrant(join(receiptDirectory,'station-dot-paired-prompts'),{sessionId:target,requestId,draft})
  assert.equal((await call('tools/call',args)).result.structuredContent.state,'inbox_accepted')
+ assert.equal(inbox.length,1)
+ assert.equal(inbox[0].sessionId,target)
+ assert.equal(listeners.has('session/event'),true)
+ assert.equal(listeners.has('user-questions/request'),true)
+ await host.stop()
+ assert.equal(listeners.has('user-questions/request'),false)
+})
+test('Web Host enables direct send only with an explicit single-session pairing opt-in',async t=>{
+ const c={...(await config()),globalActiveList:true,sessions:[]}
+ const receiptDirectory=await realpath(await mkdtemp(join(tmpdir(),'station-paired-web-')))
+ let host
+ const target='session-isolated-station-test'
+ t.after(async()=>{try{await host?.stop()}finally{await rm(receiptDirectory,{recursive:true,force:true})}})
+ await writeFile(join(receiptDirectory,'station-dot-pairing.json'),JSON.stringify({
+  observation:c,
+  directTestSessionId:target,
+  transport:{directory:receiptDirectory,tunnelId:'tunnel_'+'a'.repeat(32),clientSha256:'a'.repeat(64)},
+ }),{mode:0o600})
+ await writeFile(join(receiptDirectory,'station-dot-tunnel-preference.json'),'{"enabled":false}',{mode:0o600})
+ const listeners=new Set(), inbox=[]
+ const ctx={
+  on(name){listeners.add(name);return ()=>listeners.delete(name)},
+  sessionController:{state:()=>null,list:async()=>({items:[{sessionId:target,origin:'user'}]}),
+    prompt:async value=>{inbox.push(value);return {accepted:true}}},
+  workspaceRegistry:{archivedSessionIds:[],list:()=>[{sessionIds:[target]}]},
+  typertGateway:{getPendingRemoteEvents:()=>[]},
+ }
+ host=await serveWebHost({
+  receiptDirectory,
+  launchHost:async()=>({ctx,shutdown:{shutdown:async()=>{}}}),
+  readHost:async()=>({pid:process.pid,url:'http://127.0.0.1'}),
+  ipc:new EventEmitter(),
+ })
+ const response=await fetch('http://127.0.0.1:'+c.port+'/mcp',{
+  method:'POST',headers:{authorization:'Bearer '+c.bearer,'content-type':'application/json',
+   accept:'application/json, text/event-stream','mcp-protocol-version':'2026-07-28','mcp-method':'events/list'},
+  body:JSON.stringify({jsonrpc:'2.0',id:1,method:'events/list'}),
+ })
+ assert.equal(response.status,200)
+ assert.deepEqual((await response.json()).result.events.map(event=>event.name),[APPROVAL_PENDING,INTERACTION_PENDING])
+ async function call(method,params={}){
+  const headers={authorization:'Bearer '+c.bearer,'content-type':'application/json',
+   accept:'application/json, text/event-stream','mcp-protocol-version':'2026-07-28','mcp-method':method}
+  if(params.name)headers['mcp-name']=params.name
+  return (await fetch('http://127.0.0.1:'+c.port+'/mcp',{method:'POST',headers,
+    body:JSON.stringify({jsonrpc:'2.0',id:2,method,params})})).json()
+ }
+ const names=(await call('tools/list')).result.tools.map(x=>x.name)
+ assert.ok(names.includes('send_approved_draft'))
+ assert.ok(names.includes('send_scoped_test_prompt'))
+ const draft='隔离测试：对指定会话只投递一次。', requestId=randomUUID()
+ const args={name:'send_approved_draft',arguments:{session_id:target,request_id:requestId,draft}}
+ assert.ok((await call('tools/call',args)).error)
+ const direct={...args,name:'send_scoped_test_prompt'}
+ assert.ok((await call('tools/call',{...direct,arguments:{...direct.arguments,session_id:'session-other'}})).error)
+ assert.equal((await call('tools/call',direct)).result.structuredContent.state,'inbox_accepted')
+ assert.equal((await call('tools/call',direct)).result.structuredContent.state,'inbox_accepted')
  assert.equal(inbox.length,1)
  assert.equal(inbox[0].sessionId,target)
  assert.equal(listeners.has('session/event'),true)

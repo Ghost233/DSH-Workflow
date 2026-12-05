@@ -57,7 +57,8 @@ export async function serveWebHost({ resources, profile, receiptDirectory, overl
       const pairedForRead = await readStationDotPairing(receiptDirectory)
       const prompt = (pairedForRead && config.globalActiveList === true
         ? openPairedPromptHost({directory:join(receiptDirectory,'station-dot-paired-prompts'),
-          bearer:config.bearer,controller:ctx.sessionController,registry:ctx.workspaceRegistry})
+          bearer:config.bearer,controller:ctx.sessionController,registry:ctx.workspaceRegistry,
+          directTestSessionId:pairedForRead.observation.bearer===config.bearer?pairedForRead.directTestSessionId:undefined})
         : pairedForRead ? Promise.resolve(null) : openStationDotPromptHost({
           directory:join(receiptDirectory,'station-dot-approved-prompts'),
           sessions:config.sessions,bearer:config.bearer,controller:ctx.sessionController,
@@ -69,6 +70,7 @@ export async function serveWebHost({ resources, profile, receiptDirectory, overl
           config, sessionController:ctx.sessionController,
           ...createStationPullTools(ctx, {...config,notificationAlias:pairedForRead?pairedSessionAlias(config.bearer):undefined}),
           approvedPromptDelivery:promptHost?.deliver,
+          directTestPromptDelivery:promptHost?.deliverDirectTest,
           pairedPromptTarget:!!pairedForRead&&config.globalActiveList===true,
           // The paired endpoint owns notification subscriptions; stale or missing
           // receiver configuration cannot disable the independent query tools.
@@ -110,6 +112,7 @@ export async function serveWebHost({ resources, profile, receiptDirectory, overl
         return {
           capability:'station.observation.owner_scoped',
           allowApprovedDraft:typeof stationPrompt?.deliver === 'function',
+          allowDirectTestPrompt:typeof stationPrompt?.deliverDirectTest === 'function',
           allowUnarchivedList:observation?.hasUnarchivedList===true,
           allowTurnResult:observation?.hasTurnResult===true,
           endpoint:'http://127.0.0.1:'+config.port+'/mcp',

@@ -28,13 +28,15 @@ export async function writePairedPromptGrant(directory,{sessionId,requestId,draf
   finally { await file.close() }
 }
 
-export async function openPairedPromptHost({directory,bearer,controller,registry,now=Date.now}) {
+export async function openPairedPromptHost({directory,bearer,controller,registry,now=Date.now,directTestSessionId}) {
+  if(directTestSessionId!==undefined&&(typeof directTestSessionId!=='string'||!pairedPromptSession.test(directTestSessionId)))
+    throw Error('invalid_direct_test_session')
   if(typeof controller?.prompt!=='function'||typeof controller?.list!=='function'||typeof registry?.list!=='function')return null
   await pairedPromptDirectory(directory)
   const key=createHmac('sha256',bearer).update('station-dot/paired-prompt-receipts/v1').digest()
   let receiptStore
   try{receiptStore=openStationPromptReceipts({directory,key,scope:'paired-station-prompt'})}finally{key.fill(0)}
-  const proof=Object.freeze({})
+  const proof=Object.freeze({}), testPairingProof=Object.freeze({})
   const targets=new Map()
   let inFlight=false
   const eligible=id=>{
@@ -44,7 +46,10 @@ export async function openPairedPromptHost({directory,bearer,controller,registry
   }
   const send=createStationPromptDelivery({controller,receiptStore,resolveApprovedSession:alias=>targets.get(alias),
     async consumeOwnerGrant(grant,{target,requestId,digest}){
-      if(grant!==proof||!eligible(target))return false
+      if(!eligible(target))return false
+      // The separate test capability is fixed by the host, never by RPC input.
+      if(grant===testPairingProof)return target===directTestSessionId
+      if(grant!==proof)return false
       const fd=await open(join(directory,requestId+'.json'),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
         .catch(e=>{if(e.code==='ENOENT')return null;throw e})
       if(!fd)return false
@@ -59,22 +64,27 @@ export async function openPairedPromptHost({directory,bearer,controller,registry
       }finally{await fd.close()}
     },
   })
+  async function deliver({sessionId,requestId,draft,signal},grant){
+    if(inFlight||!eligible(sessionId))throw Error('paired_prompt_target_unavailable')
+    pairedPromptDigest(sessionId,draft)
+    inFlight=true
+    const alias=aliasFor(sessionId)
+    try{
+      const bounded=signal?AbortSignal.any([signal,AbortSignal.timeout(3500)]):AbortSignal.timeout(3500)
+      const result=await controller.list({},bounded)
+      bounded.throwIfAborted()
+      const rows=Array.isArray(result?.items)?result.items.filter(x=>x?.sessionId===sessionId):[]
+      if(rows.length!==1||rows[0].origin==='subagent'||!eligible(sessionId))throw Error('paired_prompt_target_unavailable')
+      targets.set(alias,sessionId)
+      return await send({session:alias,requestId,text:draft,grant,signal})
+    }finally{targets.delete(alias);inFlight=false}
+  }
   return {
-    async deliver({sessionId,requestId,draft,signal}){
-      if(inFlight||!eligible(sessionId))throw Error('paired_prompt_target_unavailable')
-      pairedPromptDigest(sessionId,draft)
-      inFlight=true
-      const alias=aliasFor(sessionId)
-      try{
-        const bounded=signal?AbortSignal.any([signal,AbortSignal.timeout(3500)]):AbortSignal.timeout(3500)
-        const result=await controller.list({},bounded)
-        bounded.throwIfAborted()
-        const rows=Array.isArray(result?.items)?result.items.filter(x=>x?.sessionId===sessionId):[]
-        if(rows.length!==1||rows[0].origin==='subagent'||!eligible(sessionId))throw Error('paired_prompt_target_unavailable')
-        targets.set(alias,sessionId)
-        return await send({session:alias,requestId,text:draft,grant:proof,signal})
-      }finally{targets.delete(alias);inFlight=false}
-    },
+    deliver:args=>deliver(args,proof),
+    ...(directTestSessionId!==undefined?{deliverDirectTest:args=>{
+      if(args?.sessionId!==directTestSessionId)throw Error('direct_test_target_unavailable')
+      return deliver(args,testPairingProof)
+    }}:{}),
     close:()=>receiptStore.close(),
   }
 }

@@ -36,3 +36,9 @@ Dot 收到事件后用 `get_turn_result(turn_ref)` 读取该回合。查询只�
 已配对的 Station 可通过 `send_approved_draft` 向指定会话发送经本人确认的文本。使用 `list_unarchived_sessions` 返回的 `session_id`，并为此次请求生成唯一 UUID v4。发送前，应把完整文字、会话和请求 ID 一起交给本人确认。当前确认入口在 **Mac 本机交互终端**：使用随包的 `station-dot-consent-cli.mjs`，依次传入 Station 私有回执目录、会话 ID、请求 UUID 和 UTF-8 草稿文件。本人核对屏幕内容后输入 `APPROVE`；不能以管道代填。确认十分钟内有效，只适用于该请求、该会话和该文本。
 
 发送不会向归档会话、子代理或不属于已登记工作区的会话投递。返回 `inbox_accepted` 只代表 DSH 收件箱接收，不代表已执行或已完成。返回 `delivery_unconfirmed` 时保留原请求 ID 核对，不得新建请求盲重发。Station 不保存草稿原文到回执目录。只读查询和事件订阅不需要这份确认，也不受发送失败影响。
+
+### 单测试会话直发（默认关闭）
+
+隔离入口 `send_scoped_test_prompt` 仅在独立测试配对的本机私有 `station-dot-pairing.json` 显式配置顶层 `directTestSessionId`（真实的测试会话 ID，要求 `observation.globalActiveList: true`）后，由 Web Host 在对应的已认证 MCP 连接上启用。不设该字段时，启动和隧道工具清单不变。不要在现用配对上启用。测试宿主固定唯一测试会话，不接受 RPC 参数指定授权范围，也不签发 Mac 批准文件。普通 Station 启动和现有 `send_approved_draft` 不变。定位目标时沿用已登记、未归档且非子代理检查。
+
+两种入口共用已有的持久回执和 DSH 收件箱。使用唯一请求 UUID；同请求同内容返回已有状态，不重复投递，重启后仍然去重。若结果为 `delivery_unconfirmed`，保留原请求号，不另起请求重试。当前仅在模拟 DSH 收件箱的本机 MCP 测试中验证；不向实际工作区、生产隧道或真实配对自动开放。

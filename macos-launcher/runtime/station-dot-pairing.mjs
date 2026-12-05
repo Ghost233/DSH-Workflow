@@ -9,13 +9,17 @@ import { validateStationDotClientFiles } from './dsh-dot-tunnel-composition.mjs'
 
 const name = 'station-dot-pairing.json'
 const limit = 16 * 1024
+const testSession = /^session-[A-Za-z0-9_-]{1,120}$/
 const bad = () => new Error('station_dot_pairing_invalid')
 
 function parse(value) {
-  if (!value || Object.keys(value).sort().join(',') !== 'observation,transport') throw bad()
+  if (!value || !['observation,transport','directTestSessionId,observation,transport'].includes(Object.keys(value).sort().join(','))) throw bad()
+  const optedIn=Object.hasOwn(value,'directTestSessionId')
+  if(optedIn&&(value.observation?.globalActiveList!==true||typeof value.directTestSessionId!=='string'||!testSession.test(value.directTestSessionId)))throw bad()
   return {
     observation: validateObservationConfig(value.observation),
     transport: validateStationDotTunnelConfig(value.transport),
+    ...(optedIn?{directTestSessionId:value.directTestSessionId}:{}),
   }
 }
 

@@ -40,6 +40,7 @@ export function composeBackendDotTunnel({enabled=false,directory,tunnelId,client
       receipt=entry
       return {endpoint:entry.endpoint,authorization:entry.authorization,capability:entry.capability,
         allowApprovedDraft:entry.capability==='station.observation.owner_scoped' && entry.allowApprovedDraft===true,
+        allowDirectTestPrompt:entry.capability==='station.observation.owner_scoped' && entry.allowDirectTestPrompt===true,
         allowUnarchivedList:entry.capability==='station.observation.owner_scoped' && entry.allowUnarchivedList===true,
         allowTurnResult:entry.capability==='station.observation.owner_scoped' && entry.allowTurnResult===true}
     })(),

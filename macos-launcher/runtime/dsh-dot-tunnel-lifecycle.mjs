@@ -10,9 +10,10 @@ const stationReadTools = ['list_active_sessions', 'session_status', 'watch_sessi
 const stationUnarchivedTool = 'list_unarchived_sessions'
 const stationTurnResultTool = 'get_turn_result'
 const stationApprovedTool = 'send_approved_draft'
+const stationDirectTestTool = 'send_scoped_test_prompt'
 const stationServerMeta = 'io.modelcontextprotocol/serverInfo'
 
-function toolProof(list, capability, allowApprovedDraft, allowUnarchivedList, allowTurnResult) {
+function toolProof(list, capability, allowApprovedDraft, allowUnarchivedList, allowTurnResult, allowDirectTestPrompt) {
   if (!Array.isArray(list)) return false
   if (capability === syntheticCapability) {
     return list.length === syntheticTools.length && list.every(t => t?.annotations?.readOnlyHint === true) &&
@@ -20,9 +21,10 @@ function toolProof(list, capability, allowApprovedDraft, allowUnarchivedList, al
   }
   if (capability !== stationCapability) return false
   const expected = [...stationReadTools, ...(allowApprovedDraft ? [stationApprovedTool] : []),
+    ...(allowDirectTestPrompt ? [stationDirectTestTool] : []),
     ...(allowUnarchivedList ? [stationUnarchivedTool] : []), ...(allowTurnResult ? [stationTurnResultTool] : [])].sort()
   return list.length === expected.length && list.every(t => t?.annotations?.destructiveHint === false &&
-    t.annotations.openWorldHint === false && t.annotations.readOnlyHint === (t.name !== stationApprovedTool)) &&
+    t.annotations.openWorldHint === false && t.annotations.readOnlyHint === (t.name !== stationApprovedTool && t.name !== stationDirectTestTool)) &&
     list.map(t => t.name).sort().join(',') === expected.join(',')
 }
 const safeEndpoint = value => {
@@ -53,10 +55,10 @@ async function readLimited(response) {
 }
 
 export async function verifyDotMcpReady({endpoint, authorization, signal, request = fetch, reportTransient=false,
-  capability=syntheticCapability, allowApprovedDraft=false, allowUnarchivedList=false, allowTurnResult=false}) {
+  capability=syntheticCapability, allowApprovedDraft=false, allowUnarchivedList=false, allowTurnResult=false, allowDirectTestPrompt=false}) {
   if (![syntheticCapability,stationCapability].includes(capability) ||
-      typeof allowApprovedDraft !== 'boolean' || typeof allowUnarchivedList !== 'boolean' || typeof allowTurnResult !== 'boolean' ||
-      (capability === syntheticCapability && (allowApprovedDraft || allowUnarchivedList || allowTurnResult))) return false
+      typeof allowApprovedDraft !== 'boolean' || typeof allowUnarchivedList !== 'boolean' || typeof allowTurnResult !== 'boolean' || typeof allowDirectTestPrompt !== 'boolean' ||
+      (capability === syntheticCapability && (allowApprovedDraft || allowUnarchivedList || allowTurnResult || allowDirectTestPrompt))) return false
   const url = safeEndpoint(endpoint)
   if (!url || typeof authorization !== 'string' || !/^Bearer [A-Za-z0-9_-]{43,128}$/.test(authorization))
     return false
@@ -79,7 +81,7 @@ export async function verifyDotMcpReady({endpoint, authorization, signal, reques
             typeof doc.result.capabilities.tools !== 'object') return false
         if (capability === stationCapability &&
             doc.result._meta?.[stationServerMeta]?.name !== 'station-session-observation') return false
-      } else if (!toolProof(doc.result.tools, capability, allowApprovedDraft, allowUnarchivedList, allowTurnResult)) return false
+      } else if (!toolProof(doc.result.tools, capability, allowApprovedDraft, allowUnarchivedList, allowTurnResult, allowDirectTestPrompt)) return false
     }
     return !signal?.aborted
   } catch(error) {
