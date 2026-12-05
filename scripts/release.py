@@ -85,10 +85,14 @@ class Release:
         except (ValueError, TypeError):
             desktop_digest = b""
         desktop_format = desktop.get("format", "zip")
-        desktop_url = f"https://download.deepseek.com/dsh-desk/bin/mac-arm64/deepseek-harness-{pinned}-mac-arm64.{desktop_format}"
+        desktop_base = "https://download.deepseek.com/dsh-desk/bin/mac-arm64"
+        desktop_filename = f"deepseek-harness-{pinned}-mac-arm64.{desktop_format}"
+        desktop_urls = {f"{desktop_base}/{desktop_filename}"}
+        if desktop_format == "zip":
+            desktop_urls.add(f"{desktop_base}/develop/{desktop_filename}")
         if (desktop_format not in ("zip", "dmg")
                 or (desktop_format == "dmg" and desktop.get("digestSource") != "verified-official-download")
-                or desktop.get("version") != pinned or desktop.get("url") != desktop_url or len(desktop_digest) != 64
+                or desktop.get("version") != pinned or desktop.get("url") not in desktop_urls or len(desktop_digest) != 64
                 or type(desktop.get("bytes")) is not int or desktop["bytes"] <= 0
                 or not re.fullmatch(r"[A-Z0-9]{10}", desktop.get("signingTeam", ""))
                 or not re.fullmatch(r"[0-9a-f]{64}", desktop.get("mainSha256", ""))):
