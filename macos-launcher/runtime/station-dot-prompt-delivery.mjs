@@ -46,7 +46,7 @@ export function createStationPromptDelivery({controller, resolveApprovedSession,
       let accepted=false
       try{
         const timeout=AbortSignal.timeout(3000)
-        const result=await controller.prompt({requestId,sessionId:target,mode:'queue',
+        const result=await controller.prompt({requestId,sessionId:target,mode:'steer',
           content:[{type:'text',text}]},signal?AbortSignal.any([signal,timeout]):timeout)
         accepted=result?.accepted===true
       }catch{}
@@ -67,7 +67,7 @@ export function createStationPromptDelivery({controller, resolveApprovedSession,
     receipts.set(requestId,entry)
     try {
       const timeout=AbortSignal.timeout(3000)
-      const result=await controller.prompt({requestId,sessionId:target,mode:'queue',
+      const result=await controller.prompt({requestId,sessionId:target,mode:'steer',
         content:[{type:'text',text}]},signal?AbortSignal.any([signal,timeout]):timeout)
       entry.state = result?.accepted === true ? 'inbox_accepted' : 'delivery_unconfirmed'
     } catch {

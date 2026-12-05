@@ -56,7 +56,7 @@ test('authenticated paired MCP only admits an exact one-time owner-approved draf
     now+=600_000;assert.ok((await send()).body.error);now-=600_000
     assert.equal(calls.length,0)
     assert.equal((await send()).body.result.structuredContent.state,'inbox_accepted')
-    assert.deepEqual(calls,[{requestId,sessionId:a,mode:'queue',content:[{type:'text',text:draft}]}])
+    assert.deepEqual(calls,[{requestId,sessionId:a,mode:'steer',content:[{type:'text',text:draft}]}])
     await api.close();host.close();rpc=await start()
     assert.equal((await send()).body.result.structuredContent.state,'inbox_accepted')
     assert.equal(calls.length,1)
@@ -111,7 +111,7 @@ test('explicit single-session test pairing exposes direct send without changing 
     assert.equal(state(await send()),'inbox_accepted')
     assert.equal(state(await send()),'inbox_accepted')
     assert.ok((await send({draft:'换正文'})).body.error)
-    assert.deepEqual(calls,[{requestId,sessionId:a,mode:'queue',content:[{type:'text',text:draft}]}])
+    assert.deepEqual(calls,[{requestId,sessionId:a,mode:'steer',content:[{type:'text',text:draft}]}])
     ambiguous=true
     assert.equal(state(await send({request_id:unknownId})),'delivery_unconfirmed')
     await close()

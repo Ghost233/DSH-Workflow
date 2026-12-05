@@ -463,7 +463,7 @@ test('paired owner can directly message registered ordinary sessions by default;
  assert.equal(await read(first),'inbox_accepted')
  assert.equal(await deliver(first),'inbox_accepted')
  assert.deepEqual(inbox[0].content,[{type:'text',text:'你好\n'}])
- assert.equal(inbox[0].mode,'queue')
+ assert.equal(inbox[0].mode,'steer')
  assert.ok((await rpc('tools/call',send,{...first,session_id:other})).error)
  assert.ok((await rpc('tools/call',receipt,{...first,draft:'changed'})).error)
  lost=true
