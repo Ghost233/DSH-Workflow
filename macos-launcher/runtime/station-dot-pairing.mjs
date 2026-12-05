@@ -13,13 +13,17 @@ const testSession = /^session-[A-Za-z0-9_-]{1,120}$/
 const bad = () => new Error('station_dot_pairing_invalid')
 
 function parse(value) {
-  if (!value || !['observation,transport','directTestSessionId,observation,transport'].includes(Object.keys(value).sort().join(','))) throw bad()
+  if (!value || !Object.hasOwn(value,'observation') || !Object.hasOwn(value,'transport') ||
+      Object.keys(value).some(k=>!['observation','transport','directTestSessionId','directPromptEnabled'].includes(k))) throw bad()
+  if(Object.hasOwn(value,'directPromptEnabled') &&
+     (value.directPromptEnabled!==true||value.observation?.globalActiveList!==true))throw bad()
   const optedIn=Object.hasOwn(value,'directTestSessionId')
   if(optedIn&&(value.observation?.globalActiveList!==true||typeof value.directTestSessionId!=='string'||!testSession.test(value.directTestSessionId)))throw bad()
   return {
     observation: validateObservationConfig(value.observation),
     transport: validateStationDotTunnelConfig(value.transport),
     ...(optedIn?{directTestSessionId:value.directTestSessionId}:{}),
+    ...(value.directPromptEnabled===true?{directPromptEnabled:true}:{}),
   }
 }
 
@@ -65,9 +69,26 @@ export async function saveStationDotPairing(directory, input) {
   if (!privateDir.isDirectory() || privateDir.uid !== process.getuid() || (privateDir.mode & 0o777) !== 0o700)
     throw bad()
   validateStationDotClientFiles(transport)
+  await writePairing(directory,{observation,transport})
+}
+
+// Invoked only from Station's local IPC settings, not from the Tunnel MCP.
+export async function setStationDirectPrompt(directory,enabled) {
+  if(typeof enabled!=='boolean')throw bad()
+  const current=await readStationDotPairing(directory)
+  if(current?.observation.globalActiveList!==true)throw bad()
+  delete current.directPromptEnabled
+  if(enabled)current.directPromptEnabled=true
+  const {directory:clientDirectory,tunnelId,clientSha256}=current.transport
+  await writePairing(directory,{...current,transport:{directory:clientDirectory,tunnelId,clientSha256}})
+}
+
+async function writePairing(directory,pairing) {
+  const dir=await lstat(directory)
+  if(!dir.isDirectory()||dir.uid!==process.getuid()||(dir.mode&0o777)!==0o700)throw bad()
   const temp = join(directory, name + '.' + randomUUID())
   try {
-    await writeFile(temp, JSON.stringify({observation, transport}) + '\n', {flag:'wx',mode:0o600})
+    await writeFile(temp, JSON.stringify(pairing) + '\n', {flag:'wx',mode:0o600})
     await rename(temp, join(directory, name))
   } finally { await rm(temp, {force:true}) }
 }

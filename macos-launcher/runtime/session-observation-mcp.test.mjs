@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { setStationDirectPrompt } from './station-dot-pairing.mjs'
+import { verifyDotMcpReady } from './dsh-dot-tunnel-lifecycle.mjs'
 import { writePairedPromptGrant } from './station-dot-paired-prompt.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -223,6 +225,8 @@ test('the Web Host reads an existing global pairing and exposes both events with
  const defaultNames=(await call('tools/list')).result.tools.map(x=>x.name)
  assert.ok(defaultNames.includes('send_approved_draft'))
  assert.ok(!defaultNames.includes('send_scoped_test_prompt'))
+ assert.ok(!defaultNames.includes('send_owner_prompt'))
+ assert.ok(!defaultNames.includes('get_owner_prompt_receipt'))
  const draft='隔离测试：对指定会话只投递一次。', requestId=randomUUID()
  const args={name:'send_approved_draft',arguments:{session_id:target,request_id:requestId,draft}}
  assert.ok((await call('tools/call',args)).error)
@@ -405,4 +409,83 @@ test('unarchived list fails closed when workspace membership is unavailable', as
     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'list_unarchived_sessions'}})})
   assert.equal((await result.json()).error.code,-32000)
   assert.equal(reads,0)
+})
+
+test('owner enables direct messaging for registered ordinary sessions; receipt is read-only and durable',async t=>{
+ const c={...(await config()),globalActiveList:true,sessions:[]}
+ const receiptDirectory=await realpath(await mkdtemp(join(tmpdir(),'station-owner-web-')))
+ const target='session-ordinary', other='session-second', archived='session-archived', child='session-child'
+ const inbox=[]
+ let host, lost=false
+ t.after(async()=>{try{await host?.stop()}finally{await rm(receiptDirectory,{recursive:true,force:true})}})
+ await writeFile(join(receiptDirectory,'station-dot-pairing.json'),JSON.stringify({
+   observation:c,transport:{directory:receiptDirectory,tunnelId:'tunnel_'+'a'.repeat(32),clientSha256:'a'.repeat(64)}
+ }),{mode:0o600})
+ await writeFile(join(receiptDirectory,'station-dot-tunnel-preference.json'),'{"enabled":false}',{mode:0o600})
+ const ctx={
+   on:()=>()=>{},agents:{list:async()=>[]},
+   sessionController:{state:()=>null,events:async()=>({cursor:-1,hasMore:false,records:[]}),list:async()=>({items:[
+     ...[target,other,archived,'session-unregistered'].map(sessionId=>({sessionId,origin:'user'})),
+     {sessionId:child,origin:'subagent'},
+   ]}),prompt:async value=>{inbox.push(value);if(lost)throw Error('lost native response');return {accepted:true}}},
+   workspaceRegistry:{archivedSessionIds:[archived],list:()=>[{sessionIds:[target,other,child,archived]}]},
+   typertGateway:{getPendingRemoteEvents:()=>[]},
+ }
+ const start=async()=>{host=await serveWebHost({receiptDirectory,launchHost:async()=>({ctx,shutdown:{shutdown:async()=>{}}}),
+   readHost:async()=>({pid:process.pid,url:'http://127.0.0.1'}),ipc:new EventEmitter()})}
+ const endpoint='http://127.0.0.1:'+c.port+'/mcp', authorization='Bearer '+c.bearer
+ async function rpc(method,name,args,auth=authorization,modern=true){
+   const headers={authorization:auth,'content-type':'application/json',accept:'application/json, text/event-stream',
+      ...(modern?{'mcp-protocol-version':'2026-07-28','mcp-method':method,...(name?{'mcp-name':name}:{})}:{})}
+   const res=await fetch(endpoint,{method:'POST',headers,
+      body:JSON.stringify({jsonrpc:'2.0',id:2,method,params:name?{name,arguments:args}:{}})})
+   return res.json()
+ }
+ const create=(session_id=target)=>({session_id,request_id:randomUUID(),draft:'你好\n'})
+ const send='send_owner_prompt', receipt='get_owner_prompt_receipt'
+ const first=create(), second=create(other)
+ const read=async(a)=> (await rpc('tools/call',receipt,a)).result.structuredContent.state
+ const deliver=async(a)=> (await rpc('tools/call',send,a)).result.structuredContent.state
+ await start()
+ assert.ok((await rpc('tools/call',send,first)).error)
+ await host.stop()
+ await assert.rejects(setStationDirectPrompt(receiptDirectory,'true'))
+ await setStationDirectPrompt(receiptDirectory,true)
+ await start()
+ const descriptors=(await rpc('tools/list')).result.tools
+ assert.equal(descriptors.find(t=>t.name===send).annotations.readOnlyHint,false)
+ assert.equal(descriptors.find(t=>t.name===receipt).annotations.readOnlyHint,true)
+ const verification={endpoint,authorization,capability:'station.observation.owner_scoped',allowApprovedDraft:true,
+   allowDirectPrompt:true,allowUnarchivedList:true,allowTurnResult:descriptors.some(t=>t.name==='get_turn_result')}
+ assert.equal(await verifyDotMcpReady(verification),true)
+ assert.equal(await verifyDotMcpReady({...verification,allowDirectPrompt:false}),false)
+ assert.ok((await rpc('tools/call',send,first,'Bearer '+'b'.repeat(43))).error)
+ assert.ok((await rpc('tools/call',send,first,authorization,false)).error)
+ for(const id of [archived,child,'session-unregistered','missing'])
+   assert.ok((await rpc('tools/call',send,create(id))).error)
+ assert.equal(await read(first),'unknown_request')
+ assert.equal(inbox.length,0)
+ assert.equal(await deliver(first),'inbox_accepted')
+ assert.equal(await read(first),'inbox_accepted')
+ assert.equal(await deliver(first),'inbox_accepted')
+ assert.deepEqual(inbox[0].content,[{type:'text',text:'你好\n'}])
+ assert.equal(inbox[0].mode,'queue')
+ assert.ok((await rpc('tools/call',send,{...first,session_id:other})).error)
+ assert.ok((await rpc('tools/call',receipt,{...first,draft:'changed'})).error)
+ lost=true
+ assert.equal(await deliver(second),'delivery_unconfirmed')
+ assert.equal(inbox.length,2)
+ await host.stop()
+ lost=false
+ await start()
+ assert.equal(await read(first),'inbox_accepted')
+ assert.equal(await read(second),'delivery_unconfirmed')
+ assert.equal(await deliver(second),'delivery_unconfirmed')
+ assert.equal(inbox.length,2)
+ await host.stop()
+ await setStationDirectPrompt(receiptDirectory,false)
+ await start()
+ assert.ok((await rpc('tools/call',send,create())).error)
+ assert.ok((await rpc('tools/call',receipt,first)).error)
+ assert.equal(inbox.length,2)
 })

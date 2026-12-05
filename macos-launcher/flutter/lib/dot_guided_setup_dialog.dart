@@ -141,6 +141,18 @@ class _DotGuidedSetupDialogState extends State<DotGuidedSetupDialog> {
                     ),
                   const SizedBox(height: 8),
                   const Text('连接后可查询全局活跃会话，无需勾选。不会持续监听或读取正文。'),
+                  if (_options?['paired'] == true)
+                    SwitchListTile(
+                      title: const Text('允许已配对的 Dot 发送会话消息'),
+                      subtitle: const Text(
+                        '一次性设置。仅在你明确要求后发到指定 DSH 会话，不代批 DSH 审批。变更前先关闭隧道。',
+                      ),
+                      value: _options?['directPromptEnabled'] == true,
+                      onChanged: (enabled) => Navigator.of(context).pop({
+                        'mode': 'direct-prompt-setting',
+                        'enabled': enabled,
+                      }),
+                    ),
                 ],
               ],
               if (_error case final error?) Text(error),

@@ -28,15 +28,16 @@ export async function writePairedPromptGrant(directory,{sessionId,requestId,draf
   finally { await file.close() }
 }
 
-export async function openPairedPromptHost({directory,bearer,controller,registry,now=Date.now,directTestSessionId}) {
+export async function openPairedPromptHost({directory,bearer,controller,registry,now=Date.now,directTestSessionId,directPromptEnabled=false}) {
+  if(typeof directPromptEnabled!=='boolean')throw Error('invalid_direct_prompt_setting')
   if(directTestSessionId!==undefined&&(typeof directTestSessionId!=='string'||!pairedPromptSession.test(directTestSessionId)))
     throw Error('invalid_direct_test_session')
   if(typeof controller?.prompt!=='function'||typeof controller?.list!=='function'||typeof registry?.list!=='function')return null
   await pairedPromptDirectory(directory)
   const key=createHmac('sha256',bearer).update('station-dot/paired-prompt-receipts/v1').digest()
   let receiptStore
-  try{receiptStore=openStationPromptReceipts({directory,key,scope:'paired-station-prompt'})}finally{key.fill(0)}
-  const proof=Object.freeze({}), testPairingProof=Object.freeze({})
+  try{receiptStore=openStationPromptReceipts({directory,key,scope:'paired-station-prompt',capacity:128})}finally{key.fill(0)}
+  const proof=Object.freeze({}), testPairingProof=Object.freeze({}), directPairingProof=Object.freeze({})
   const targets=new Map()
   let inFlight=false
   const eligible=id=>{
@@ -48,6 +49,7 @@ export async function openPairedPromptHost({directory,bearer,controller,registry
     async consumeOwnerGrant(grant,{target,requestId,digest}){
       if(!eligible(target))return false
       // The separate test capability is fixed by the host, never by RPC input.
+      if(grant===directPairingProof)return directPromptEnabled
       if(grant===testPairingProof)return target===directTestSessionId
       if(grant!==proof)return false
       const fd=await open(join(directory,requestId+'.json'),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
@@ -85,6 +87,13 @@ export async function openPairedPromptHost({directory,bearer,controller,registry
       if(args?.sessionId!==directTestSessionId)throw Error('direct_test_target_unavailable')
       return deliver(args,testPairingProof)
     }}:{}),
+    ...(directPromptEnabled?{
+      deliverDirect:args=>deliver(args,directPairingProof),
+      readDirectReceipt({sessionId,requestId,draft}) {
+        const digest=pairedPromptDigest(sessionId,draft)
+        return {requestId,state:receiptStore.get(requestId,digest,sessionId)??'unknown_request'}
+      },
+    }:{}),
     close:()=>receiptStore.close(),
   }
 }

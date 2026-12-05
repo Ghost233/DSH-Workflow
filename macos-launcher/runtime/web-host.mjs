@@ -14,7 +14,7 @@ import { pairedSessionAlias } from './station-dot-paired-turn-events.mjs'
 import { createStationPullTools } from './station-dot-pull-tools.mjs'
 import { loadStationDotTunnelConfig, openStationDotPromptHost } from './station-dot-host-config.mjs'
 import { dotSetupPreview, guidedPairing } from './station-dot-setup.mjs'
-import { readStationDotPairing, saveStationDotPairing } from './station-dot-pairing.mjs'
+import { readStationDotPairing, saveStationDotPairing, setStationDirectPrompt } from './station-dot-pairing.mjs'
 import { createStationDotTunnelControl, readTunnelPreference, writeTunnelPreference } from './station-dot-tunnel-control.mjs'
 
 /** Start the official Web profile using the packaged runtime and Station's existing profile. */
@@ -55,10 +55,12 @@ export async function serveWebHost({ resources, profile, receiptDirectory, overl
       config ??= await loadObservation()
       if (!config || closing) return
       const pairedForRead = await readStationDotPairing(receiptDirectory)
-      const prompt = (pairedForRead && config.globalActiveList === true
+      const pairedMatches=pairedForRead?.observation.bearer===config.bearer
+      const prompt = (pairedMatches && config.globalActiveList === true
         ? openPairedPromptHost({directory:join(receiptDirectory,'station-dot-paired-prompts'),
           bearer:config.bearer,controller:ctx.sessionController,registry:ctx.workspaceRegistry,
-          directTestSessionId:pairedForRead.observation.bearer===config.bearer?pairedForRead.directTestSessionId:undefined})
+          directTestSessionId:pairedForRead.directTestSessionId,
+          directPromptEnabled:pairedForRead.directPromptEnabled===true})
         : pairedForRead ? Promise.resolve(null) : openStationDotPromptHost({
           directory:join(receiptDirectory,'station-dot-approved-prompts'),
           sessions:config.sessions,bearer:config.bearer,controller:ctx.sessionController,
@@ -71,7 +73,9 @@ export async function serveWebHost({ resources, profile, receiptDirectory, overl
           ...createStationPullTools(ctx, {...config,notificationAlias:pairedForRead?pairedSessionAlias(config.bearer):undefined}),
           approvedPromptDelivery:promptHost?.deliver,
           directTestPromptDelivery:promptHost?.deliverDirectTest,
-          pairedPromptTarget:!!pairedForRead&&config.globalActiveList===true,
+          directPromptDelivery:promptHost?.deliverDirect,
+          directPromptReceipt:promptHost?.readDirectReceipt,
+          pairedPromptTarget:pairedMatches&&config.globalActiveList===true,
           // The paired endpoint owns notification subscriptions; stale or missing
           // receiver configuration cannot disable the independent query tools.
           approvalEvents:pairedForRead&&config.globalActiveList===true?async()=> {
@@ -112,6 +116,7 @@ export async function serveWebHost({ resources, profile, receiptDirectory, overl
         return {
           capability:'station.observation.owner_scoped',
           allowApprovedDraft:typeof stationPrompt?.deliver === 'function',
+          allowDirectPrompt:typeof stationPrompt?.deliverDirect === 'function' && typeof stationPrompt?.readDirectReceipt === 'function',
           allowDirectTestPrompt:typeof stationPrompt?.deliverDirectTest === 'function',
           allowUnarchivedList:observation?.hasUnarchivedList===true,
           allowTurnResult:observation?.hasTurnResult===true,
@@ -160,8 +165,13 @@ export async function serveWebHost({ resources, profile, receiptDirectory, overl
           if (!hostReady || closing || !managedTunnel) throw Error('tunnel_host_unavailable')
           const value = await managedTunnel.configure(async () => {
             const {ctx}=await application
-            const next=pairing?.mode==='guided' ? await guidedPairing(receiptDirectory,ctx.sessionController,pairing):pairing
-            await saveStationDotPairing(receiptDirectory, next)
+            if(pairing?.mode==='direct-prompt-setting'){
+              if(Object.keys(pairing).sort().join(',')!=='enabled,mode')throw Error('invalid_direct_prompt_setting')
+              await setStationDirectPrompt(receiptDirectory,pairing.enabled)
+            }else{
+              const next=pairing?.mode==='guided' ? await guidedPairing(receiptDirectory,ctx.sessionController,pairing):pairing
+              await saveStationDotPairing(receiptDirectory, next)
+            }
             await observationStarting
             await observation?.close()
             observation = undefined
