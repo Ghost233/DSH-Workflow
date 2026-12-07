@@ -1,3 +1,4 @@
+import { canBindGithubPlugin, githubSources, stageVerifiedGithubPlugin } from './github-plugin-bindings.mjs'
 import { createRequire } from 'node:module'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -5,7 +6,7 @@ import { isProfilePlugin } from './delivery-manifest.mjs'
 import { readPluginConfiguration } from './plugin-configuration.mjs'
 import { compareVersions, exactVersion, isRegistryDependency } from './plugin-versions.mjs'
 import { redact } from './service-control.mjs'
-import { fetchGitHubPluginLatest, isGitHubReleaseDependency, readGitHubPluginCatalog } from './github-release-plugins.mjs'
+import { fetchGitHubPluginLatest, isGitHubReleaseDependency } from './github-release-plugins.mjs'
 
 export function validatePluginUpdates(targets) {
   if (!Array.isArray(targets) || !targets.length || targets.length > 100
@@ -15,7 +16,7 @@ export function validatePluginUpdates(targets) {
   }
 }
 
-export async function updateProfilePlugins({ resources, home, targets, fetchGitHubLatest = fetchGitHubPluginLatest }) {
+export async function updateProfilePlugins({ resources, home, dataRoot, targets, fetchGitHubLatest = fetchGitHubPluginLatest, stageGithub = stageVerifiedGithubPlugin }) {
   validatePluginUpdates(targets)
   const config = await readPluginConfiguration(resources)
   if (config?.npmStartup !== 'profile') throw new Error('当前应用未启用 DSH profile 插件管理')
@@ -25,10 +26,10 @@ export async function updateProfilePlugins({ resources, home, targets, fetchGitH
   const { withFileLock } = require('@deepseek-ai/dsh-atomic-write')
   const dir = join(home, 'profiles/desktop')
   const profilePath = join(dir, 'package.json')
-  const github = await readGitHubPluginCatalog(resources)
   return withFileLock(profilePath, async () => {
+    const github = await githubSources(resources, dataRoot)
     const results = []
-    for (const { name, version } of targets) {
+    for (const { name, version, githubRepository, githubTagPrefix } of targets) {
       try {
         const profile = JSON.parse(await readFile(profilePath, 'utf8'))
         const pinned = config.plugins.find(item => item.package === name)
@@ -36,11 +37,19 @@ export async function updateProfilePlugins({ resources, home, targets, fetchGitH
         const installed = JSON.parse(await readFile(packagePath, 'utf8'))
         const declared = profile.dependencies?.[name]
         const releaseSource = github.find(item => item.package === name)
-        const githubDependency = releaseSource && isGitHubReleaseDependency(releaseSource, declared, installed.version)
+        if ((releaseSource?.localBinding || githubRepository !== undefined) &&
+          (!releaseSource?.localBinding || githubRepository !== releaseSource.repository ||
+            (githubTagPrefix ?? null) !== (releaseSource.tagPrefix ?? null))) {
+          throw new Error('GitHub 绑定已变化，请刷新插件版本后重试')
+        }
+        const githubDependency = releaseSource && (releaseSource.localBinding
+          ? typeof declared === 'string' && canBindGithubPlugin(config, name, installed, false)
+          : isGitHubReleaseDependency(releaseSource, declared, installed.version))
         if (pinned && !isProfilePlugin(config, pinned) || name.startsWith('@deepseek-ai/dsh-')
           || !(isRegistryDependency(name, declared) || githubDependency) || installed.name !== name || !installed.dsh?.bundle) {
           throw new Error('仅可更新当前 DSH profile 里的 npm 插件或已登记的 GitHub Release Bundle')
         }
+        if (releaseSource?.localBinding && !githubDependency) throw new Error('GitHub 绑定的安装状态已改变，请刷新后重试')
         if (compareVersions(version, installed.version) !== 1) {
           results.push({ name, version: installed.version, status: 'skipped', message: '已安装相同或更新的版本' })
           continue
@@ -51,7 +60,7 @@ export async function updateProfilePlugins({ resources, home, targets, fetchGitH
           if (latest.version !== version || !isGitHubReleaseDependency(releaseSource, latest.url, version)) {
             throw new Error('GitHub 最新发布已变化，请刷新插件版本后重试')
           }
-          spec = name + '@' + latest.url
+          spec = name + '@' + (releaseSource.localBinding ? 'file:' + await stageGithub(dataRoot, releaseSource, latest) : latest.url)
         }
         const result = await runProfilePnpm({ profile: 'desktop', dir, home, cwd: dir, installAnchor },
           ['add', spec, '--save-exact', '--ignore-scripts', '--registry=' + config.registry], {

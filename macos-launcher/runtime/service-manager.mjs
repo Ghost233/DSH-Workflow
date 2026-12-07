@@ -457,7 +457,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
         }
         updates.publish()
         try {
-          pluginUpdates = await updatePlugins({ resources, home, targets: input.targets })
+          pluginUpdates = await updatePlugins({ resources, home, dataRoot, targets: input.targets })
         } catch (error) {
           pluginUpdates = input.targets.map(({ name, version }) => ({ name, version, status: 'failed', message: redact(error.message) }))
         }

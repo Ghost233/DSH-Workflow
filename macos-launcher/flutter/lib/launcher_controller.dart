@@ -29,6 +29,9 @@ class PluginRow {
       latestSupportedDsh = value['latestSupportedDsh'] as String?,
       status = value['status'] as String,
       note = value['note'] as String?,
+      githubRepository = value['githubRepository'] as String?,
+      githubTagPrefix = value['githubTagPrefix'] as String?,
+      githubBindable = value['githubBindable'] == true,
       updatable = value['updatable'] as bool? ?? false;
   final String name, source, status;
   final String? current,
@@ -37,7 +40,8 @@ class PluginRow {
       supportedDsh,
       latestSupportedDsh,
       note;
-  final bool updatable, latestUnavailable;
+  final String? githubRepository, githubTagPrefix;
+  final bool updatable, latestUnavailable, githubBindable;
 }
 
 class LauncherController extends ChangeNotifier implements LauncherActions {
@@ -960,7 +964,14 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
         if (row.updatable &&
             row.latest != null &&
             (name == null || row.name == name))
-          {'name': row.name, 'version': row.latest!},
+          {
+            'name': row.name,
+            'version': row.latest!,
+            if (row.githubRepository != null)
+              'githubRepository': row.githubRepository!,
+            if (row.githubTagPrefix != null)
+              'githubTagPrefix': row.githubTagPrefix!,
+          },
     ];
     if (targets.isEmpty) return;
     updatingPlugins = true;
@@ -985,6 +996,22 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       updatingPlugins = false;
       if (!_closed) notifyListeners();
     }
+  }
+
+  Future<void> bindGithubPlugin(
+    String name,
+    String repository, {
+    bool standardTag = false,
+  }) async {
+    if (checkingPlugins || updatingPlugins) throw StateError('插件操作正在进行');
+    await _runReport('github-plugin-bindings.mjs', [
+      environment.resources,
+      environment.dataRoot,
+      name,
+      repository,
+      standardTag ? 'v' : '',
+    ]);
+    await checkPlugins();
   }
 
   Future<void> openStartupChecklist() async {
