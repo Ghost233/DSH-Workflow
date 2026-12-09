@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { checkPluginVersions, compareVersions, declaredDshVersions, latestDeclaredDsh } from './plugin-versions.mjs'
+import { BOTS_PACKAGE, BOTS_VERSION, DEFAULT_ONLY_PLUGIN, botsDataRoot, botsHome } from './bots-profile.mjs'
 
 test('readonly version inspection uses packaged pins and actual installation without npm latest or historical overrides', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-readonly-versions-'))
@@ -124,6 +125,36 @@ test('an independently installed GitHub skill Bundle appears once with its actua
   assert.equal(rows[0].current, '0.2.0')
   assert.equal(rows[0].expected, null)
   assert.equal(rows[0].source, 'DSH 当前配置')
+})
+
+test('profile tags identify shared plugins and the independently installed Bot bundle', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-plugin-profiles-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const home = join(root, 'home'), dataRoot = join(root, 'data'), resourcesRoot = join(root, 'resources')
+  const defaultProfile = join(home, 'profiles/desktop')
+  for (const name of ['shared-plugin', DEFAULT_ONLY_PLUGIN]) {
+    const dir = join(defaultProfile, 'node_modules', name)
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0' }))
+  }
+  await writeFile(join(defaultProfile, 'package.json'), JSON.stringify({
+    dependencies: { 'shared-plugin': '1.0.0', [DEFAULT_ONLY_PLUGIN]: '1.0.0' },
+  }))
+  const report = async () => Object.fromEntries((await checkPluginVersions({ resourcesRoot, dataRoot, home,
+    fetchLatest: () => assert.fail('The profile tags do not use the registry') })).rows.map(row => [row.name, row]))
+  const before = await report()
+  assert.deepEqual(before['shared-plugin'].profiles, ['default', 'bots'])
+  assert.deepEqual(before[DEFAULT_ONLY_PLUGIN].profiles, ['default'])
+  assert.deepEqual(before[BOTS_PACKAGE].profiles, ['bots'])
+  assert.equal(before[BOTS_PACKAGE].status, 'missing')
+  assert.equal(before[BOTS_PACKAGE].current, null)
+  const botsPackage = join(botsHome(botsDataRoot(dataRoot)), 'profiles/bots/node_modules', BOTS_PACKAGE)
+  await mkdir(botsPackage, { recursive: true })
+  await writeFile(join(botsPackage, 'package.json'), JSON.stringify({ name: BOTS_PACKAGE, version: BOTS_VERSION }))
+  const installed = (await report())[BOTS_PACKAGE]
+  assert.equal(installed.current, BOTS_VERSION)
+  assert.equal(installed.status, 'fixed')
+  assert.equal(installed.updatable, false)
 })
 
 test('version report compares SemVer without treating a prerelease as newer than stable', () => {

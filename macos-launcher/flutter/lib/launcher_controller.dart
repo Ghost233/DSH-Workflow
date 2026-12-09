@@ -21,6 +21,9 @@ class PluginRow {
   PluginRow(Map<String, Object?> value)
     : name = value['name'] as String,
       source = value['source'] as String,
+      profiles =
+          (value['profiles'] as List?)?.whereType<String>().toList() ??
+          const [],
       current = value['current'] as String?,
       latest = value['latest'] as String?,
       latestUnavailable = value['latestStatus'] == 'unavailable',
@@ -34,6 +37,7 @@ class PluginRow {
       githubBindable = value['githubBindable'] == true,
       updatable = value['updatable'] as bool? ?? false;
   final String name, source, status;
+  final List<String> profiles;
   final String? current,
       latest,
       expected,
@@ -181,6 +185,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       final child = await _startProcess(node, [
         script('launcher-events.mjs'),
         environment.dataRoot,
+        if (File(script('bots-profile.mjs')).existsSync()) 'bots',
       ], environment: processEnvironment);
       if (_closed) {
         await child.stdin.close();
@@ -197,6 +202,23 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
             try {
               final event = objectValue(jsonDecode(line));
               final source = event['source'];
+              if (source == 'bots') {
+                if (changingBots) return;
+                final value = event['value'];
+                _bots = value is Map
+                    ? ServiceStatus.fromJson(objectValue(value['service']))
+                    : ServiceStatus(
+                        state: event['missing'] == true
+                            ? ServiceState.stopped
+                            : ServiceState.unknown,
+                        ready: false,
+                        message: event['missing'] == true
+                            ? null
+                            : event['error'] as String?,
+                      );
+                notifyListeners();
+                return;
+              }
               if (source != 'service' && source != 'web') {
                 throw const FormatException('Unknown status source');
               }
@@ -239,6 +261,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
           _statusEvents = null;
           _service = ServiceStatus(state: ServiceState.unknown, ready: false);
           _web = ServiceStatus(state: ServiceState.unknown, ready: false);
+          _bots = ServiceStatus(state: ServiceState.unknown, ready: false);
           reportError(_statusDisconnected);
         }),
       );
@@ -364,6 +387,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   Future<Map<String, Object?>> _serviceCommand(
     String type, {
     Map<String, Object?> fields = const {},
+    bool bots = false,
   }) async {
     if (const {
       'start-service',
@@ -371,7 +395,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       'authorize-notifications',
       'set-dot-tunnel',
     }.contains(type)) {
-      await _ensureStationManager('service');
+      await _ensureStationManager(bots ? 'bots' : 'service');
     }
     final child = await _startProcess(
       node,
@@ -380,6 +404,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
         environment.dataRoot,
         environment.resources,
         environment.home,
+        if (bots) 'bots',
       ],
       environment: {
         ...processEnvironment,
@@ -401,7 +426,12 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       throw StateError(reply['error'] as String? ?? '服务管理入口退出 $code：$stderr');
     }
     final value = objectValue(reply['value']);
-    _setServiceSnapshot(value);
+    if (bots) {
+      _bots = ServiceStatus.fromJson(objectValue(value['service']));
+      if (!_closed) notifyListeners();
+    } else {
+      _setServiceSnapshot(value);
+    }
     return value;
   }
 
@@ -614,6 +644,78 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   Future<ServiceStatus> serviceStatus() async {
     await _serviceCommand('status');
     return _service;
+  }
+
+  ServiceStatus _bots = ServiceStatus(
+    state: ServiceState.stopped,
+    ready: false,
+  );
+  ServiceStatus get botsSnapshot => _bots;
+  bool changingBots = false;
+
+  Future<void> startBots() => _withBotsControl(() async {
+    await _serviceCommand('start-service', bots: true);
+  });
+
+  Future<void> openBots() => _withBotsControl(() async {
+    final value = await _serviceCommand('connect-web', bots: true);
+    final url = objectValue(value['connection'])['url'] as String;
+    if (!exiting && !_closed) await native.openUrl(url);
+  });
+
+  Future<void> stopBots(Future<bool> Function(ServiceStopInspection) confirm) =>
+      _withBotsControl(() async {
+        final value = await _serviceCommand(
+          'inspect-stop',
+          fields: {'action': 'stop'},
+          bots: true,
+        );
+        final inspection = ServiceStopInspection(objectValue(value['stop']));
+        if (inspection.stopped) return;
+        final operationId = inspection.operationId;
+        if (operationId == null) throw StateError('bots 停止检查缺少操作标识');
+        var committed = false;
+        try {
+          final confirmed =
+              inspection.needsConfirmation && await confirm(inspection);
+          if (_closed ||
+              exiting ||
+              inspection.needsConfirmation && !confirmed) {
+            return;
+          }
+          await _serviceCommand(
+            'stop-service',
+            fields: {'operationId': operationId, 'confirmed': confirmed},
+            bots: true,
+          );
+          committed = true;
+        } finally {
+          if (!committed && !_closed && !exiting) {
+            await _serviceCommand(
+              'cancel-stop',
+              fields: {'operationId': operationId},
+              bots: true,
+            );
+          }
+        }
+      });
+
+  Future<void> _withBotsControl(Future<void> Function() action) async {
+    if (_closed || exiting || changingBots) return;
+    changingBots = true;
+    notifyListeners();
+    try {
+      await action();
+    } catch (_) {
+      await _serviceCommand(
+        'status',
+        bots: true,
+      ).catchError((Object _) => <String, Object?>{});
+      rethrow;
+    } finally {
+      changingBots = false;
+      if (!_closed) notifyListeners();
+    }
   }
 
   Future<void> setDotTunnelEnabled(bool enabled) =>

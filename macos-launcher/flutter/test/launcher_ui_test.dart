@@ -148,6 +148,22 @@ void main() {
     await tester.pumpWidget(LauncherApp(controller: model));
     expect(find.text('启动 DSH 服务'), findsOneWidget);
     expect(find.text('打开 Web'), findsOneWidget);
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, '启动 bots'),
+          )
+          .onPressed,
+      isNotNull,
+    );
+    for (final label in ['打开 bots', '停止 bots']) {
+      expect(
+        tester
+            .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, label))
+            .onPressed,
+        isNull,
+      );
+    }
     for (final label in [
       'Superagent',
       '桌面版',
@@ -220,6 +236,7 @@ void main() {
       model.plugins = [
         PluginRow({
           'name': 'a-project-maintained-plugin',
+          'profiles': ['default', 'bots'],
           'source': 'project',
           'current': '1.1.0',
           'expected': '1.2.0',
@@ -227,6 +244,7 @@ void main() {
         }),
         PluginRow({
           'name': 'a-profile-managed-plugin',
+          'profiles': ['default'],
           'source': 'DSH profile',
           'current': '2.1.0',
           'latest': '2.2.0',
@@ -256,6 +274,8 @@ void main() {
       await tester.tap(find.text('插件'));
       await tester.pumpAndSettle();
       expect(find.text('a-project-maintained-plugin'), findsOneWidget);
+      expect(find.text('default'), findsNWidgets(2));
+      expect(find.text('bots'), findsOneWidget);
       for (final value in [
         '当前版本',
         '最新版本',

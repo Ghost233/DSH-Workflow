@@ -280,7 +280,7 @@ class AppDelegate: FlutterAppDelegate {
             "password": self.loadPassword() as Any, "loginStatus": self.loginStatus(),
           ])
         case "startStationManager":
-          guard !self.quitRequested, let role = call.arguments as? String, role == "service" || role == "web" else {
+          guard !self.quitRequested, let role = call.arguments as? String, ["service", "web", "bots"].contains(role) else {
             throw self.failure("Station 无法启动此后台服务。")
           }
           try self.sendStationCommand(["type": role]); result(nil)

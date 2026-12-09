@@ -18,7 +18,7 @@ import { readStationDotPairing, saveStationDotPairing } from './station-dot-pair
 import { createStationDotTunnelControl, readTunnelPreference, writeTunnelPreference } from './station-dot-tunnel-control.mjs'
 
 /** Start the official Web profile using the packaged runtime and Station's existing profile. */
-export async function startWebHost({ resources, profile, overlay }) {
+export async function startWebHost({ resources, profile, overlay, name = 'web', sharedPatches = [] }) {
   const anchor = join(resources, 'node_modules/@deepseek-ai/dsh/package.json')
   const require = createRequire(anchor)
   const boot = require('@deepseek-ai/dsh-app-boot')
@@ -26,17 +26,17 @@ export async function startWebHost({ resources, profile, overlay }) {
   const loaded = boot.loadProfileDirectory('dsh', profile, anchor)
   boot.reportSkippedBundles('dsh', loaded)
   return runProfile({
-    environment: boot.loadLayeredEnv('dsh'), profile: 'web',
-    resolvedProfile: { profile: loaded, installAnchor: anchor }, patchFiles: overlay ? [overlay] : [],
+    environment: boot.loadLayeredEnv('dsh'), profile: name,
+    resolvedProfile: { profile: loaded, installAnchor: anchor }, patchFiles: [...sharedPatches, ...(overlay ? [overlay] : [])],
     args: ['--no-open', '--host', '127.0.0.1', '--port', '0'],
   })
 }
 
 /** Own the Web Host without a Desktop process. */
 export async function serveWebHost({ resources, profile, receiptDirectory, overlay, dotTunnel, dotTunnelComposition,
-  exit = () => {}, launchHost = startWebHost, readHost = readDesktopHost, ipc = process }) {
+  exit = () => {}, launchHost = startWebHost, readHost = readDesktopHost, ipc = process, name, sharedPatches }) {
   if (dotTunnel?.enabled && dotTunnelComposition?.enabled) throw Error('multiple_dot_tunnel_owners')
-  const application = launchHost({ resources, profile, overlay })
+  const application = launchHost({ resources, profile, overlay, name, sharedPatches })
   const tunnel = composeBackendDotTunnel(dotTunnelComposition, application) ?? createDshDotTunnelLifecycle(dotTunnel)
   let closing, observation, observationConfig, stationDot, stationPrompt
   let observationStarting, stationDotStarting
@@ -256,9 +256,9 @@ export async function serveWebHost({ resources, profile, receiptDirectory, overl
 }
 
 if (import.meta.main) {
-  const [resources, profile, receiptDirectory, overlay] = process.argv.slice(2)
+  const [resources, profile, receiptDirectory, overlay, name, ...sharedPatches] = process.argv.slice(2)
   if (!resources || !profile || !receiptDirectory) throw new Error('Missing Web Host paths')
-  serveWebHost({ resources, profile, receiptDirectory, overlay, exit: process.exit }).catch(error => {
+  serveWebHost({ resources, profile, receiptDirectory, overlay, name, sharedPatches, exit: process.exit }).catch(error => {
     const message = String(error?.message ?? error).replace(/token=[^&\s"<>]+/g, '[credential redacted]')
     if (process.connected) process.send?.({ type: 'fatal', message }, () => process.disconnect())
     console.error(message)

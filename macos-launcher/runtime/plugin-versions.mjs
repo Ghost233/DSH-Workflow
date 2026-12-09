@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { readPluginConfiguration, readStartupChecklist } from './plugin-configuration.mjs'
 import { pluginDependencySpec, isProfilePlugin } from './delivery-manifest.mjs'
 import { fetchGitHubPluginLatest, isGitHubReleaseDependency } from './github-release-plugins.mjs'
+import { BOTS_PACKAGE, BOTS_VERSION, DEFAULT_ONLY_PLUGIN, botsDataRoot, botsHome, isBotsPackage } from './bots-profile.mjs'
 const LIVE_COMPACT = 'dsh-live-compact'
 const packageName = value => typeof value === 'string' && /^(?:@[a-z0-9_][a-z0-9._-]*\/)?[a-z0-9_][a-z0-9._-]*$/i.test(value)
 export const exactVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value)
@@ -87,6 +88,21 @@ async function fetchNpmLatest(name, registry) {
     throw new Error('Invalid npm latest metadata')
   }
   return manifest.version
+}
+
+async function botsPluginRow(dataRoot) {
+  const profile = join(botsHome(botsDataRoot(dataRoot)), 'profiles/bots')
+  const row = { name: BOTS_PACKAGE, profiles: ['bots'], source: 'Station',
+    current: null, expected: BOTS_VERSION, latest: null, updatable: false }
+  try {
+    const installed = await installedPackage(profile, BOTS_PACKAGE)
+    if (!installed) return { ...row, status: 'missing', note: '首次启动 bots 时安装' }
+    const current = installed.version
+    return { ...row, current, status: current === BOTS_VERSION ? 'fixed' : 'drift',
+      supportedDsh: declaredDshVersions(installed), latestSupportedDsh: latestDeclaredDsh(installed) }
+  } catch (error) {
+    return { ...row, status: 'error', note: `无法读取 bots 已安装插件：${error.message}` }
+  }
 }
 
 /** Read installed versions and query the configured release channel. */
@@ -276,6 +292,10 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
       } catch { row.latestStatus = 'unavailable' }
     }))
   }
+  for (const row of rows) {
+    row.profiles = row.name === DEFAULT_ONLY_PLUGIN || isBotsPackage(row.name) ? ['default'] : ['default', 'bots']
+  }
+  if (dataRoot) rows.push(await botsPluginRow(dataRoot))
   return { checkedAt: new Date().toISOString(), rows, actualScope: 'installed-files', policy: configuration?.npmStartup === 'profile'
     ? '插件通过 DSH profile 管理；最新版本来自 npm latest 或指定插件的 GitHub 稳定发布。本地盘点不代表已经在 Host 加载。'
     : '随本仓库 DMG 统一更新；本地盘点不代表已经在 Host 加载' }
