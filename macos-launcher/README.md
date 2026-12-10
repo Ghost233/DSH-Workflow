@@ -35,6 +35,19 @@ node macos-launcher/build-candidate.mjs github 0.2.2-rc.2
 
 正式生产构建使用 `scripts/build-local-release.sh`，产出 DMG、`manifest.json` 和 `SHA256SUMS`。打包检查 Desktop 版本、签名和适配文件，并在清单中记录桌面包来源与适配后的 ASAR 摘要。已有 `.build/release-assets` 时脚本保留原产物并停止。发布步骤见 [deploy-release skill](../.agents/skills/deploy-release/SKILL.md)。
 
+### 本机 SwiftPM 沙箱兼容
+
+若外层 macOS 沙箱拒绝 SwiftPM 创建清单子沙箱，可从仓库根目录用 Home Repo 的共用脚本包住原命令。将 `with_flutter_xcode` 设为本机共用脚本的绝对路径，再按需选择入口。
+
+```sh
+with_flutter_xcode="/path/to/HomeRepo/scripts/with-flutter-xcode.sh"
+bash "$with_flutter_xcode" bash scripts/build-local-release.sh
+bash "$with_flutter_xcode" node macos-launcher/build.mjs
+bash "$with_flutter_xcode" node macos-launcher/build-candidate.mjs npm 0.2.2-rc.1
+```
+
+三个入口继承调用方的 `PATH` 和 `FLUTTER_BIN`。需要指定 SDK 时，设置 `FLUTTER_BIN` 为其 Flutter 可执行文件的绝对路径。直接运行 `build.mjs` 前，先在 `macos-launcher/flutter` 中用同一可执行文件运行 `pub get --enforce-lockfile`。正式构建和试编包含该步骤。
+
 ## 启动和关闭
 
 日常入口是无参数 `./start-dsh-workflow.sh`，只支持 macOS ARM64。它通过 `dsh-workflow://open-global` 唤起已构建的启动器。启动失败后显示原因，不循环重试。其他系统或架构在启动应用前明确拒绝。
