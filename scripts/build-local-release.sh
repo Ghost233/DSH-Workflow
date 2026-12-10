@@ -27,6 +27,7 @@ if [[ -z "$FLUTTER_BIN" ]]; then
   done
 fi
 [[ -n "$FLUTTER_BIN" ]] || fail "未找到 Flutter；设置 FLUTTER_BIN 或安装 Flutter"
+export FLUTTER_BIN
 export PATH="$(dirname "$FLUTTER_BIN"):$PATH"
 
 # 步骤 4 的 `node` 需要 Node-API 开发头文件；步骤 6 会复制一个自包含的 Node 进启动器，
@@ -41,7 +42,7 @@ fi
 [[ $# == 0 ]] || fail "未知参数：$*"
 
 step '1/4 准备 Flutter 依赖'
-(cd macos-launcher/flutter && flutter pub get --enforce-lockfile)
+(cd macos-launcher/flutter && "$FLUTTER_BIN" pub get --enforce-lockfile)
 
 step '2/4 构建并签名 Station、DSH Host 和 Desktop'
 "$LAUNCHER_NODE" macos-launcher/build.mjs

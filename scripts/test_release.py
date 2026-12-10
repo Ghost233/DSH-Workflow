@@ -540,14 +540,22 @@ Path(os.environ['FIXTURE_RELEASE_LOG']).write_text(json.dumps(sys.argv[1:]))
         self.assertTrue((self.root / 'release-command.json').exists())
 
     def test_production_build_packages_without_running_tests_or_runtime_smoke(self):
+        self.check_production_build(explicit_flutter=False)
+
+    def test_production_build_uses_explicit_flutter_executable(self):
+        self.check_production_build(explicit_flutter=True)
+
+    def check_production_build(self, *, explicit_flutter):
         shutil.copy2(SOURCE / 'build-local-release.sh', self.repo / 'scripts/build-local-release.sh')
         log = self.root / 'build-commands.jsonl'
-        source = '''import json,os,sys
+        source = '''import json,os,shutil,sys
 from pathlib import Path
 name=Path(sys.argv[0]).name
 a=sys.argv[1:]
 root=Path(os.environ['FIXTURE_BUILD_ROOT'])
 with open(os.environ['FIXTURE_BUILD_LOG'],'a') as f:f.write(json.dumps([name,*a])+'\\n')
+if name in ['flutter', 'flutter-sdk'] or (name=='node' and a==['macos-launcher/build.mjs']):
+ with open(os.environ['FIXTURE_BUILD_LOG'],'a') as f:f.write(json.dumps([name,os.environ.get('FLUTTER_BIN'),shutil.which('xcrun')])+'\\n')
 if name=='uname':print('Darwin' if a==['-s'] else 'arm64')
 elif name=='node':
  if a[:1]==['-p']:
@@ -556,10 +564,10 @@ elif name=='node':
  elif a==['macos-launcher/build.mjs']:
   (root/'.build/Ghost DSH Station-0.2.5-dsh0.2.1-alpha.2-arm64.app').mkdir(parents=True)
  else:raise SystemExit('Unexpected runtime invocation: '+repr(a))
-elif name in ['npm','pnpm','flutter']:
+elif name in ['npm','pnpm','flutter','flutter-sdk']:
  if any(x=='test' or x.startswith('test:') or x=='analyze' for x in a):raise SystemExit('Tests are forbidden')
 '''
-        for name in ['node', 'npm', 'pnpm', 'flutter', 'otool', 'uname']:
+        for name in ['node', 'npm', 'pnpm', 'flutter', 'flutter-sdk', 'otool', 'uname', 'xcrun']:
             self.wrapper(name, source)
         package = self.repo / 'scripts/build-release.sh'
         package.write_text('''#!/usr/bin/env python3
@@ -572,13 +580,22 @@ for name in ['fixture.dmg','manifest.json']:(root/name).write_bytes(b'fixture as
 ''')
         package.chmod(0o755)
         env = self.env.copy()
+        flutter_name = 'flutter-sdk' if explicit_flutter else 'flutter'
+        flutter = str(self.bin / flutter_name)
+        xcrun = str(self.bin / 'xcrun')
+        env.pop('FLUTTER_BIN', None)
+        if explicit_flutter:
+            env['FLUTTER_BIN'] = flutter
         env.update(FIXTURE_BUILD_ROOT=str(self.repo), FIXTURE_BUILD_LOG=str(log),
-                   FLUTTER_BIN=str(self.bin / 'flutter'), DSH_LAUNCHER_NODE=str(self.bin / 'node'))
+                   DSH_LAUNCHER_NODE=str(self.bin / 'node'))
         result = subprocess.run(['bash', str(self.repo / 'scripts/build-local-release.sh')], cwd=self.repo,
                                 env=env, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertIn([flutter_name, 'pub', 'get', '--enforce-lockfile'], calls)
+        self.assertIn([flutter_name, flutter, xcrun], calls)
         self.assertIn(['node', 'macos-launcher/build.mjs'], calls)
+        self.assertIn(['node', flutter, xcrun], calls)
         self.assertTrue((self.repo / '.build/release-assets/SHA256SUMS').is_file())
 
     @unittest.skipUnless(os.uname().sysname == 'Darwin', 'macOS release job CLI seam')
