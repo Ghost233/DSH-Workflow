@@ -1,10 +1,10 @@
 {
   "name": "dsh-workflow-macos-runtime",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "private": true,
   "type": "module",
   "dependencies": {
-    "@deepseek-ai/dsh": "0.2.3-alpha.4"
+    "@deepseek-ai/dsh": "0.3.0-alpha.1"
   },
   "os": [
     "darwin"
@@ -13,8 +13,8 @@
     "arm64"
   ],
   "devDependencies": {
-    "@deepseek-ai/dsh-client-test-runtime": "0.2.3-alpha.4",
-    "@deepseek-ai/dsh-tool-testkit": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-client-test-runtime": "0.3.0-alpha.1",
+    "@deepseek-ai/dsh-tool-testkit": "0.3.0-alpha.1",
     "immer": "10.2.0",
     "jsdom": "29.1.1",
     "tsx": "4.23.13",

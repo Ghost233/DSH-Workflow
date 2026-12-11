@@ -5,11 +5,13 @@ import { serviceRequest, serviceSocket } from './service-control.mjs'
 
 /** Electron keeps its native UI while Station owns the only Host. */
 export class StationDesktopConnection {
-  constructor(_node, runtime, _profile, _inspect, _environment, onFailure, _primary, _resources, onPlatformSession) {
+  constructor(_node, runtime, _profile, optionsOrInspect, _environment, onFailure, _primary, _resources, onPlatformSession) {
     this.runtime = runtime
     this.dataRoot = process.env.DSH_WORKFLOW_DATA_ROOT
-    this.onFailure = onFailure
-    this.onPlatformSession = onPlatformSession
+    // DSH 0.3 passes listeners in a launch-options object; older builds use positional listeners.
+    const options = optionsOrInspect && typeof optionsOrInspect === 'object' ? optionsOrInspect : undefined
+    this.onFailure = options?.onFailure ?? onFailure
+    this.onPlatformSession = options?.onPlatformSession ?? onPlatformSession
   }
 
   async start() {

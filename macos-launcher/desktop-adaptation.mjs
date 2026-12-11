@@ -179,8 +179,13 @@ export async function bundleStationDesktop({ archive, resources, staging, runtim
   await writeFile(desktopNode, `#!/bin/sh\nexec "$(dirname -- "$0")/${relative(dirname(desktopNode), stationNode)}" "$@"\n`, { mode: 0o755, flag: 'wx' })
   const cli = join(desktopResources, 'runtime/cli/bin/dsh')
   const stationCli = relative(desktopResources, join(resources, 'workflow/macos-launcher/runtime/desktop-cli.mjs'))
-  await writeFile(cli, replaceDesktopAnchor(await readFile(cli, 'utf8'),
+  const cliSource = await readFile(cli, 'utf8')
+  const cliAnchors = [
     'ELECTRON_RUN_AS_NODE=1 exec "$resources/../MacOS/DeepSeek Harness" --expose-internals "$resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js" "$@"',
+    'ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js" "$@"',
+  ].filter(anchor => cliSource.includes(anchor))
+  if (cliAnchors.length !== 1) throw new Error('Official Desktop CLI entry changed')
+  await writeFile(cli, replaceDesktopAnchor(cliSource, cliAnchors[0],
     `exec "$resources/${relative(desktopResources, stationNode)}" "$resources/${stationCli}" "$@"`))
   await exec('/usr/bin/codesign', ['--deep', '--force', '--sign', '-', desktop])
   await exec('/usr/bin/codesign', ['--verify', '--deep', '--strict', desktop])
