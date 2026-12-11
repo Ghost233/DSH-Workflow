@@ -13,7 +13,6 @@ import 'dot_guided_setup_dialog.dart';
 import 'launcher_controller.dart';
 import 'lifecycle_probe_process.dart';
 import 'maclauncher_integration.dart';
-import 'model_settings_page.dart';
 import 'native_bridge.dart';
 import 'service_stop.dart';
 
@@ -156,16 +155,21 @@ class _LauncherPageState extends State<LauncherPage> {
     state == AppLifecycleState.resumed || state == AppLifecycleState.inactive,
   );
 
-  Future<bool> _confirmServiceStop(ServiceStopInspection inspection) async {
+  Future<bool> _confirmServiceStop(
+    ServiceStopInspection inspection, {
+    bool bots = false,
+  }) async {
     await model.showWindow();
     if (!mounted) return false;
     final verb = inspection.action == 'restart' ? '重启' : '停止';
-    final updating = model.updatingPlugins;
+    final updating = !bots && model.updatingPlugins;
     return await showDialog<bool>(
           context: context,
           barrierDismissible: false,
           builder: (context) => AlertDialog(
-            title: Text(updating ? '更新插件并重启 DSH' : '$verb DSH 服务'),
+            title: Text(
+              updating ? '更新插件并重启 DSH' : '$verb ${bots ? 'bots' : 'DSH 服务'}',
+            ),
             content: Text(
               inspection.unknown
                   ? '任务状态未知，$verb可能中断未完成的工作。'
@@ -269,11 +273,6 @@ class _LauncherPageState extends State<LauncherPage> {
                 if (value == 1 && model.plugins.isEmpty) {
                   unawaited(model.checkPlugins());
                 }
-                if (value == 3 &&
-                    model.modelSettings == null &&
-                    model.serviceSnapshot.ready == true) {
-                  unawaited(_act(model.refreshModelSettings));
-                }
               },
               destinations: const [
                 NavigationRailDestination(
@@ -289,10 +288,6 @@ class _LauncherPageState extends State<LauncherPage> {
                   label: Text('日志'),
                 ),
                 NavigationRailDestination(
-                  icon: Icon(Icons.tune),
-                  label: Text('模型'),
-                ),
-                NavigationRailDestination(
                   icon: Icon(Icons.link),
                   label: Text('Dot 配置'),
                 ),
@@ -305,8 +300,7 @@ class _LauncherPageState extends State<LauncherPage> {
                 child: switch (_page) {
                   1 => _plugins(),
                   2 => _logs(),
-                  3 => ModelSettingsPage(model: model),
-                  4 => _dotConfiguration(),
+                  3 => _dotConfiguration(),
                   _ => _overview(),
                 },
               ),
@@ -456,6 +450,46 @@ class _LauncherPageState extends State<LauncherPage> {
           ],
         ),
       ]),
+      _section('bots', [
+        Text(
+          '状态：${model.changingBots ? '正在处理' : _stateName(model.botsSnapshot.state)}',
+        ),
+        if (model.botsSnapshot.message case final message?
+            when message.isNotEmpty)
+          SelectableText(message),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _button(
+              '启动 bots',
+              model.startBots,
+              enabled:
+                  !model.changingBots &&
+                  !model.exiting &&
+                  model.botsSnapshot.state != ServiceState.running,
+            ),
+            _button(
+              '打开 bots',
+              model.openBots,
+              enabled:
+                  !model.changingBots &&
+                  !model.exiting &&
+                  model.botsSnapshot.ready == true,
+            ),
+            _button(
+              '停止 bots',
+              () => model.stopBots(
+                (inspection) => _confirmServiceStop(inspection, bots: true),
+              ),
+              enabled:
+                  !model.changingBots &&
+                  !model.exiting &&
+                  model.botsSnapshot.state == ServiceState.running,
+            ),
+          ],
+        ),
+      ]),
       _section('客户端入口', [
         Text('应用版本 ${model.environment.appVersion}'),
         const Text('项目目录在 DSH 内选择。'),
@@ -598,7 +632,17 @@ class _LauncherPageState extends State<LauncherPage> {
                             mainAxisAlignment: MainAxisAlignment.center,
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(row.name),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(row.name),
+                                  for (final profile in row.profiles)
+                                    Padding(
+                                      padding: const EdgeInsets.only(left: 6),
+                                      child: _profileTag(profile),
+                                    ),
+                                ],
+                              ),
                               Text(
                                 row.source,
                                 style: Theme.of(context).textTheme.bodySmall,
@@ -648,6 +692,32 @@ class _LauncherPageState extends State<LauncherPage> {
       ),
     ],
   );
+
+  Widget _profileTag(String profile) {
+    final theme = Theme.of(context);
+    final bots = profile == 'bots';
+    return Semantics(
+      label: 'Profile $profile',
+      excludeSemantics: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: bots
+              ? theme.colorScheme.tertiaryContainer
+              : theme.colorScheme.secondaryContainer,
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Text(
+          profile,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: bots
+                ? theme.colorScheme.onTertiaryContainer
+                : theme.colorScheme.onSecondaryContainer,
+          ),
+        ),
+      ),
+    );
+  }
 
   Future<void> _showPluginUpdateResults() => showDialog<void>(
     context: context,

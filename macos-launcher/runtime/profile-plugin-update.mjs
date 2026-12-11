@@ -5,6 +5,7 @@ import { isProfilePlugin } from './delivery-manifest.mjs'
 import { readPluginConfiguration } from './plugin-configuration.mjs'
 import { compareVersions, exactVersion, isRegistryDependency } from './plugin-versions.mjs'
 import { redact } from './service-control.mjs'
+import { BOTS_PACKAGE, installBots, installedBots, isBotsPackage } from './bots-profile.mjs'
 import { fetchGitHubPluginLatest, isGitHubReleaseDependency, readGitHubPluginCatalog } from './github-release-plugins.mjs'
 
 export function validatePluginUpdates(targets) {
@@ -15,10 +16,21 @@ export function validatePluginUpdates(targets) {
   }
 }
 
-export async function updateProfilePlugins({ resources, home, targets, fetchGitHubLatest = fetchGitHubPluginLatest }) {
+export async function updateProfilePlugins({ resources, home, targets, bots = false, fetchGitHubLatest = fetchGitHubPluginLatest }) {
   validatePluginUpdates(targets)
   const config = await readPluginConfiguration(resources)
   if (config?.npmStartup !== 'profile') throw new Error('当前应用未启用 DSH profile 插件管理')
+  if (bots) {
+    const [{ name, version }] = targets
+    if (targets.length !== 1 || name !== BOTS_PACKAGE) throw new Error('bots profile 只能更新其专属插件')
+    const installed = await installedBots(join(home, 'profiles/bots/node_modules', name))
+    if (!installed) throw new Error('请先启动 bots 安装插件')
+    if (compareVersions(version, installed) !== 1) {
+      return [{ name, version: installed, status: 'skipped', message: '已安装相同或更新的版本' }]
+    }
+    return [{ name, version: await installBots(home, config.registry, version), status: 'updated' }]
+  }
+  if (targets.some(({ name }) => isBotsPackage(name))) throw new Error('请在 bots profile 更新其专属插件')
   const installAnchor = join(resources, 'node_modules/@deepseek-ai/dsh/package.json')
   const require = createRequire(installAnchor)
   const { runProfilePnpm } = require('@deepseek-ai/dsh-plugin-manager/operations')

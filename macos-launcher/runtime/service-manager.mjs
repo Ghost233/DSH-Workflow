@@ -3,7 +3,8 @@ import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
 import { appendFile, mkdir, readFile } from 'node:fs/promises'
-import { join, delimiter } from 'node:path'
+import { dirname, join, delimiter } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
@@ -21,6 +22,7 @@ import { readLoginShellEnvironment } from './login-shell.mjs'
 import { updateProfilePlugins, validatePluginUpdates } from './profile-plugin-update.mjs'
 import { stationDescendants, stationProcessTable } from './station-processes.mjs'
 import { readTunnelPreference, writeTunnelPreference } from './station-dot-tunnel-control.mjs'
+import { BOTS_PACKAGE, botsHome } from './bots-profile.mjs'
 
 async function health(host, timeout = 2000, profilePlugins = false) {
   const signal = AbortSignal.timeout(timeout)
@@ -48,7 +50,7 @@ export async function waitForInitialHostHealth(host, deadline, isAlive, profileP
 
 /** The manager owns the official Host; GUI clients only send explicit management commands. */
 export async function serveManager({ dataRoot, resources, home, loginEnvironment = process.env, loginShells,
-  updatePlugins = updateProfilePlugins, stationOwned = false }) {
+  updatePlugins = updateProfilePlugins, stationOwned = false, sharedHome }) {
   const directory = serviceDirectory(dataRoot), socketPath = serviceSocket(dataRoot)
   const server = createServer()
   let child, receipt, injections, admission, starting, stopping, normalStop, stopOperation, failure = '', state = 'stopped', closing = false
@@ -265,13 +267,18 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
         const environment = await shellEnvironment
         if (closing) throw new Error('DSH 服务管理进程正在退出')
         const profile = await prepareDesktopProfile({ resourcesRoot: resources, desktopRuntimeRoot: runtime,
-          globalRoot: join(dataRoot, 'global'), home, permissionMode })
+          globalRoot: join(dataRoot, 'global'), home, permissionMode,
+          ...(sharedHome ? { sharedHome, sharedDataRoot: dirname(dataRoot) } : {}),
+        })
         const executable = join(resources, 'node')
         const hostEnvironment = { ...environment, DSH_HOME: home, DSH_PERMISSION_MODE: permissionMode,
           PATH: `${join(resources, 'bin')}${delimiter}${resources}${delimiter}${environment.PATH ?? ''}` }
         delete hostEnvironment.ELECTRON_RUN_AS_NODE
-        const owned = fork(join(resources, 'workflow/macos-launcher/runtime/web-host.mjs'),
-          [resources, profile.profile, join(dataRoot, 'global/.dsh-workflow/desktop'), profile.overlay], {
+        const script = sharedHome ? fileURLToPath(new URL('./web-host.mjs', import.meta.url))
+          : join(resources, 'workflow/macos-launcher/runtime/web-host.mjs')
+        const owned = fork(script,
+          [resources, profile.profile, join(dataRoot, 'global/.dsh-workflow/desktop'), profile.overlay,
+            ...(sharedHome ? ['bots', ...profile.sharedPatches] : [])], {
             execPath: executable, execArgv: ['--expose-internals', '--max-old-space-size=16384'], cwd: profile.profile,
             env: hostEnvironment,
             stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
@@ -327,6 +334,9 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
             throw new Error(`DSH readiness receipt does not identify the owned Host (${detail})`)
           }
           const health = await waitForInitialHostHealth(actual, deadline, () => child === owned && owned.exitCode === null && owned.signalCode === null, profile.profilePlugins)
+          if (sharedHome && !health.plugins?.some(row => row.moduleName === BOTS_PACKAGE && row.enabled === true && row.fiberPhase === 'active')) {
+            throw new Error(`${BOTS_PACKAGE} 未在 bots profile 成功加载，请查看服务日志。`)
+          }
           validatedReady = health.ready === true
           lastHealth = { ready: validatedReady, message: null }
           for (const result of await startupPluginResults({ resourcesRoot: resources, profile: profile.profile, entries: health.plugins,
@@ -336,14 +346,25 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
           if (child !== owned || owned.exitCode !== null || owned.signalCode !== null) throw new Error('DSH Host exited during readiness')
           const gatewayRequire = createRequire(createRequire(join(runtime, 'package.json')).resolve('@deepseek-ai/dsh-api-gateway/package.json'))
           const ws = gatewayRequire('ws')
-          const gate = await createServiceAdmission({ url: actual.url, WebSocket: ws, WebSocketServer: ws.WebSocketServer })
+          // Cookies are scoped by hostname, not port. Keep the two login sessions independent.
+          const gate = await createServiceAdmission({ url: actual.url, WebSocket: ws, WebSocketServer: ws.WebSocketServer,
+            ...(sharedHome ? { hostname: 'localhost' } : {}),
+          })
           if (child !== owned) { await gate.close(); throw new Error('DSH Host exited during connection preparation') }
           admission = gate
           receipt = actual; injections = message.injections; state = 'running'
           currentPermissionMode = permissionMode
           log(`DSH 服务已就绪，实例 ${actual.lease}，Host PID ${owned.pid}。`)
         } catch (error) {
-          if (child === owned) { startupCleanup = true; owned.kill('SIGTERM') }
+          if (child === owned) {
+            startupCleanup = true
+            owned.kill('SIGTERM')
+            if (sharedHome) {
+              // A partially mounted Host can retain handles. Release it before another start.
+              const cleanup = setTimeout(() => { if (child === owned) owned.kill('SIGKILL') }, 5000).unref()
+              owned.once('close', () => clearTimeout(cleanup))
+            }
+          }
           throw error
         } finally { clearTimeout(timeout) }
       } catch (error) {
@@ -457,7 +478,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
         }
         updates.publish()
         try {
-          pluginUpdates = await updatePlugins({ resources, home, targets: input.targets })
+          pluginUpdates = await updatePlugins({ resources, home, targets: input.targets, bots: Boolean(sharedHome) })
         } catch (error) {
           pluginUpdates = input.targets.map(({ name, version }) => ({ name, version, status: 'failed', message: redact(error.message) }))
         }
@@ -539,9 +560,11 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
 }
 
 if (import.meta.main) {
-  const [dataRoot, resources, home, ownership] = process.argv.slice(2)
+  const [dataRoot, resources, home, ...flags] = process.argv.slice(2)
   if (!dataRoot || !resources || !home) throw new Error('Missing DSH service paths')
-  const manager = await serveManager({ dataRoot, resources, home, stationOwned: ownership === '--station-owned' })
+  const bots = flags.includes('--bots')
+  const manager = await serveManager({ dataRoot, resources, home: bots ? botsHome(dataRoot) : home,
+    sharedHome: bots ? home : undefined, stationOwned: flags.includes('--station-owned') })
   if (manager) {
     let exiting = false
     const close = () => { if (!exiting) { exiting = true; void manager.close().catch(error => { console.error(redact(error.stack)); process.exitCode = 1 }) } }

@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { startStationTerminalEvents } from './station-dot-terminal-events.mjs'
 import { turnRefPattern } from './station-dot-paired-turn-events.mjs'
+import { chatConsentProbeTool, createChatConsentProbe } from './station-dot-chat-confirmation-probe.mjs'
 
 const LOOPBACK = '127.0.0.1'
 const PATH = '/mcp'
@@ -208,6 +209,7 @@ export async function startSessionObservation({ config, sessionController, obser
   }
   let inFlight = false, closed = false
   const lifecycle = new AbortController()
+  const chatConsentProbe = pairedPromptTarget && approvedPromptDelivery ? createChatConsentProbe() : null
   const server = createServer({ requestTimeout: 5000, headersTimeout: 4000, keepAliveTimeout: 1000, maxHeaderSize: 8192 }, (q,r) => {
     void handle(q,r).catch(() => {
       if (!r.headersSent) json(r, 503, {error:'observation_unavailable'})
@@ -291,8 +293,12 @@ export async function startSessionObservation({ config, sessionController, obser
     }
     if (msg.method === 'ping') return respond({})
     if (msg.method === 'tools/list') return respond({tools:[tool,...(activeList?[activeTool]:[]),
-      ...(unarchivedList?[unarchivedTool]:[]),...(approval?.readTurnResult?[turnResultTool]:[]),...(watchedHistory?[config.globalActiveList?globalWatchTool:watchTool]:[]),...(modern&&approvedPromptDelivery?[pairedPromptTarget?pairedPromptTool:approvedPromptTool]:[])]})
+      ...(unarchivedList?[unarchivedTool]:[]),...(approval?.readTurnResult?[turnResultTool]:[]),...(watchedHistory?[config.globalActiveList?globalWatchTool:watchTool]:[]),...(modern&&approvedPromptDelivery?[pairedPromptTarget?pairedPromptTool:approvedPromptTool]:[]),
+      ...(modern&&chatConsentProbe?[chatConsentProbeTool]:[])]})
     if (msg.method !== 'tools/call') return error(r,id,-32601,'Method not found')
+    if (modern && chatConsentProbe && msg.params?.name===chatConsentProbeTool.name) {
+      return reply(r,id,chatConsentProbe(msg.params))
+    }
     if (modern && approvedPromptDelivery && msg.params?.name===approvedPromptTool.name) {
       const args=msg.params.arguments
       if(!approvedPromptArgs(args,pairedPromptTarget))return error(r,id,-32602,'Invalid params')

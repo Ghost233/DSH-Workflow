@@ -5,15 +5,23 @@ import { createInterface } from 'node:readline'
 import { serviceSocket, privateDirectory, redact } from './service-control.mjs'
 import { webSocket } from './web-control.mjs'
 import { watchServiceStatus } from './status-notifications.mjs'
+import { botsDataRoot } from './bots-profile.mjs'
 
 /** One idle local subscriber; only manager announcements or an explicit refresh reconnect it. */
-export async function watchLauncherStatus(dataRoot, publish, { serviceOnly = false } = {}) {
+export async function watchLauncherStatus(dataRoot, publish, { serviceOnly = false, bots = false } = {}) {
   let closed = false
   const sources = [
     { name: 'service', record: 'global/.dsh-workflow/service/manager.json', socket: serviceSocket(dataRoot) },
     { name: 'web', record: 'global/.dsh-workflow/web/manager.json', socket: webSocket(dataRoot) },
   ]
   if (serviceOnly) sources.pop()
+  if (bots && !serviceOnly) {
+    const root = botsDataRoot(dataRoot)
+    try {
+      await privateDirectory(root)
+      sources.push({ name: 'bots', record: 'bots/global/.dsh-workflow/service/manager.json', socket: serviceSocket(root) })
+    } catch (error) { publish({ source: 'bots', error: redact(error.message) }) }
+  }
   const notify = (source, event) => { if (!closed) publish({ source: source.name, generation: source.generation, ...event }) }
   const reconnect = source => {
     source.pending = true
@@ -94,10 +102,10 @@ export async function watchLauncherStatus(dataRoot, publish, { serviceOnly = fal
 }
 
 if (import.meta.main) {
-  const [dataRoot] = process.argv.slice(2)
+  const [dataRoot, profile] = process.argv.slice(2)
   try {
     if (!dataRoot) throw new Error('Pass the launcher data directory')
-    const subscription = await watchLauncherStatus(dataRoot, event => process.stdout.write(JSON.stringify(event) + '\n'))
+    const subscription = await watchLauncherStatus(dataRoot, event => process.stdout.write(JSON.stringify(event) + '\n'), { bots: profile === 'bots' })
     const input = createInterface({ input: process.stdin })
     input.on('line', line => { if (line === 'refresh') subscription.refresh() })
     input.once('close', () => subscription.close())

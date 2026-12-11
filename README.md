@@ -10,7 +10,7 @@
 
 Station 窗口打开时显示 Dock 图标，可通过 Command-Tab 切换。关闭窗口后，Station 收回菜单栏；可从菜单栏重新打开。退出前会检查未完成工作，需确认时展示清单；取消则保留服务，清理失败则保留窗口并显示原因。
 
-Station 的“模型”页管理 DSH 的模型提供商、API Key 和默认模型。你可以添加或编辑提供商，获取可用模型，并为新会话选择默认模型。移除提供商时，已保存的凭据会保留。模型高级字段保持原值。
+在 DSH Web 的“设置”中管理模型提供商、API Key 和新会话的默认模型。
 
 Station 首次启动时把[默认名单](default-startup-plugins.json)复制到 `~/Library/Application Support/DSH Workflow/startup-plugins.json`。启动时检查 DSH `desktop` profile 是否安装了本地名单中的包。缺少插件时，启动器会列出包名和补装命令，也可以从本地名单移除相应包名。
 
@@ -19,6 +19,8 @@ Station 首次启动时把[默认名单](default-startup-plugins.json)复制到 
 打开 Station 的“插件”页，可查看当前安装版本和最新版本。npm 插件查询 `latest`，已登记的 GitHub Bundle 查询各自发布标签下的最新稳定版。点击“检查插件版本”可刷新，查询失败时仍显示当前版本。可逐项更新，也可点击“一键更新”。
 
 `dsh-ghost-home-repo` 已登记为可选插件。初次安装在 DSH 的「插件 → 添加插件」中使用该插件的 GitHub Release 安装包。已安装的官方 Release Bundle 可从 Station 更新，更新保留 profile 中已有的启停选择。
+
+「需求定义」也可从 Station 检查版本并更新。首次安装时，在桌面 DSH 的「插件 → 添加插件」中填入[带版本号的 GitHub Release 安装包地址](https://github.com/Ghost233/DSH-Requirements-Mode/releases/download/v0.1.0/dsh-requirements-mode-0.1.0.tgz)。安装后，在新会话中选择「需求定义」预设。
 
 插件加载失败时，启动日志会记录实际结果。[Ghost Matt 技能包](https://github.com/Ghost233/ghost-agent-market/releases/tag/dsh-ghost-matt-skills-v0.2.0) 作为 `dsh-ghost-matt-skills` 独立发布，在 DSH 的「插件 → 添加插件」中安装 GitHub Release 包，包含 27 个 Matt 中文技能、`refine-issue` 和 `spec-delivery`。技能包在 DSH profile 中管理，不随 Station 安装包交付或固定版本；旧的 Station 内置技能来源会停用，避免遮蔽独立包。Ghost Matt 技能包和 Ghost Agent Sentinel 由 DSH profile 从 GitHub 安装和管理。
 

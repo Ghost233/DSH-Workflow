@@ -54,6 +54,22 @@ void main() {
     await tester.pumpWidget(LauncherApp(controller: model));
     expect(find.text('启动 DSH 服务'), findsOneWidget);
     expect(find.text('打开 Web'), findsOneWidget);
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, '启动 bots'),
+          )
+          .onPressed,
+      isNotNull,
+    );
+    for (final label in ['打开 bots', '停止 bots']) {
+      expect(
+        tester
+            .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, label))
+            .onPressed,
+        isNull,
+      );
+    }
     for (final label in [
       'Superagent',
       '桌面版',
@@ -126,6 +142,7 @@ void main() {
       model.plugins = [
         PluginRow({
           'name': 'a-project-maintained-plugin',
+          'profiles': ['default', 'bots'],
           'source': 'project',
           'current': '1.1.0',
           'expected': '1.2.0',
@@ -133,6 +150,7 @@ void main() {
         }),
         PluginRow({
           'name': 'a-profile-managed-plugin',
+          'profiles': ['default'],
           'source': 'DSH profile',
           'current': '2.1.0',
           'latest': '2.2.0',
@@ -152,6 +170,7 @@ void main() {
         }),
       ];
       await tester.pumpWidget(LauncherApp(controller: model));
+      expect(find.text('模型'), findsNothing);
       expect(find.text('启动 Web').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.tap(find.text('Dot 配置'));
@@ -162,6 +181,8 @@ void main() {
       await tester.tap(find.text('插件'));
       await tester.pumpAndSettle();
       expect(find.text('a-project-maintained-plugin'), findsOneWidget);
+      expect(find.text('default'), findsNWidgets(2));
+      expect(find.text('bots'), findsOneWidget);
       for (final value in [
         '当前版本',
         '最新版本',
@@ -195,23 +216,4 @@ void main() {
       model.dispose();
     },
   );
-
-  testWidgets('Station provides a model configuration page', (tester) async {
-    tester.view.physicalSize = const Size(980, 720);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final model = LauncherController(UiNative());
-    await model.initialize();
-    await tester.pumpWidget(LauncherApp(controller: model));
-    await tester.tap(find.text('模型'));
-    await tester.pumpAndSettle();
-    expect(find.text('统一模型配置'), findsOneWidget);
-    expect(find.text('加载模型配置'), findsOneWidget);
-    expect(find.text('添加模型提供商'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox());
-    await model.close();
-    model.dispose();
-  });
 }

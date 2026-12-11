@@ -21,6 +21,9 @@ class PluginRow {
   PluginRow(Map<String, Object?> value)
     : name = value['name'] as String,
       source = value['source'] as String,
+      profiles =
+          (value['profiles'] as List?)?.whereType<String>().toList() ??
+          const [],
       current = value['current'] as String?,
       latest = value['latest'] as String?,
       latestUnavailable = value['latestStatus'] == 'unavailable',
@@ -31,6 +34,7 @@ class PluginRow {
       note = value['note'] as String?,
       updatable = value['updatable'] as bool? ?? false;
   final String name, source, status;
+  final List<String> profiles;
   final String? current,
       latest,
       expected,
@@ -90,8 +94,6 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     state: ServiceState.stopped,
     ready: false,
   );
-  bool loadingModelSettings = false;
-  Map<String, Object?>? modelSettings;
   bool _observingWeb = false, _observingService = false;
   bool _windowVisible = true;
   Process? _statusObserver;
@@ -177,6 +179,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       final child = await _startProcess(node, [
         script('launcher-events.mjs'),
         environment.dataRoot,
+        if (File(script('bots-profile.mjs')).existsSync()) 'bots',
       ], environment: processEnvironment);
       if (_closed) {
         await child.stdin.close();
@@ -193,6 +196,23 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
             try {
               final event = objectValue(jsonDecode(line));
               final source = event['source'];
+              if (source == 'bots') {
+                if (changingBots) return;
+                final value = event['value'];
+                _bots = value is Map
+                    ? ServiceStatus.fromJson(objectValue(value['service']))
+                    : ServiceStatus(
+                        state: event['missing'] == true
+                            ? ServiceState.stopped
+                            : ServiceState.unknown,
+                        ready: false,
+                        message: event['missing'] == true
+                            ? null
+                            : event['error'] as String?,
+                      );
+                notifyListeners();
+                return;
+              }
               if (source != 'service' && source != 'web') {
                 throw const FormatException('Unknown status source');
               }
@@ -235,6 +255,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
           _statusEvents = null;
           _service = ServiceStatus(state: ServiceState.unknown, ready: false);
           _web = ServiceStatus(state: ServiceState.unknown, ready: false);
+          _bots = ServiceStatus(state: ServiceState.unknown, ready: false);
           reportError(_statusDisconnected);
         }),
       );
@@ -278,88 +299,10 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     notifyListeners();
   }
 
-  Future<Map<String, Object?>> _modelSettingsCommand(
-    Map<String, Object?> request,
-  ) async {
-    final child = await _startProcess(node, [
-      script('model-settings.mjs'),
-      environment.dataRoot,
-      environment.resources,
-    ], environment: {...Platform.environment}..remove('DSH_LAUNCH_PASSWORD'));
-    final output = child.stdout.transform(utf8.decoder).join();
-    final diagnostics = child.stderr.drain<void>();
-    child.stdin.writeln(jsonEncode(request));
-    await child.stdin.close();
-    final code = await child.exitCode;
-    final body = await output;
-    await diagnostics;
-    if (body.trim().isEmpty) throw StateError('模型配置服务不可用。');
-    final reply = objectValue(jsonDecode(body));
-    if (code != 0 || reply['ok'] != true) {
-      throw StateError(reply['error'] as String? ?? '模型配置操作失败。');
-    }
-    return objectValue(reply['value']);
-  }
-
-  Future<Process> startCodexAuthorization({
-    String method = 'browser',
-    String name = 'Codex 账号',
-  }) => _startProcess(node, [
-    script('model-authorization.mjs'),
-    'login',
-    environment.dataRoot,
-    environment.resources,
-    method,
-    name,
-  ], environment: {...Platform.environment}..remove('DSH_LAUNCH_PASSWORD'));
-
-  Future<void> refreshModelSettings() async {
-    if (_closed || loadingModelSettings) return;
-    loadingModelSettings = true;
-    notifyListeners();
-    try {
-      modelSettings = await _modelSettingsCommand({'type': 'list'});
-    } finally {
-      loadingModelSettings = false;
-      if (!_closed) notifyListeners();
-    }
-  }
-
-  Future<void> updateModelSettings(Map<String, Object?> request) async {
-    if (_closed || loadingModelSettings) {
-      throw StateError('模型配置正在处理，请稍后再试。');
-    }
-    loadingModelSettings = true;
-    notifyListeners();
-    try {
-      await _modelSettingsCommand(request);
-      modelSettings = await _modelSettingsCommand({'type': 'list'});
-    } finally {
-      loadingModelSettings = false;
-      if (!_closed) notifyListeners();
-    }
-  }
-
-  Future<List<String>> discoverModelSettings(
-    Map<String, Object?> request,
-  ) async {
-    if (_closed || loadingModelSettings) throw StateError('模型配置正在处理，请稍后再试。');
-    loadingModelSettings = true;
-    notifyListeners();
-    try {
-      final value = await _modelSettingsCommand(request);
-      return (value['models'] as List)
-          .map((row) => objectValue(row)['id'] as String)
-          .toList();
-    } finally {
-      loadingModelSettings = false;
-      if (!_closed) notifyListeners();
-    }
-  }
-
   Future<Map<String, Object?>> _serviceCommand(
     String type, {
     Map<String, Object?> fields = const {},
+    bool bots = false,
   }) async {
     if (const {
       'start-service',
@@ -367,7 +310,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       'authorize-notifications',
       'set-dot-tunnel',
     }.contains(type)) {
-      await _ensureStationManager('service');
+      await _ensureStationManager(bots ? 'bots' : 'service');
     }
     final child = await _startProcess(
       node,
@@ -376,6 +319,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
         environment.dataRoot,
         environment.resources,
         environment.home,
+        if (bots) 'bots',
       ],
       environment: {
         ...processEnvironment,
@@ -397,7 +341,12 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       throw StateError(reply['error'] as String? ?? '服务管理入口退出 $code：$stderr');
     }
     final value = objectValue(reply['value']);
-    _setServiceSnapshot(value);
+    if (bots) {
+      _bots = ServiceStatus.fromJson(objectValue(value['service']));
+      if (!_closed) notifyListeners();
+    } else {
+      _setServiceSnapshot(value);
+    }
     return value;
   }
 
@@ -477,6 +426,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   bool _serviceCommitStarted = false;
   String? serviceActionMessage;
   String? _pendingServiceStop;
+  bool _pendingServiceStopForBots = false;
   Future<void> restartService() async {
     await _changeService('restart');
   }
@@ -484,10 +434,12 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   Future<Map<String, Object?>?> _changeService(
     String action, {
     List<Map<String, String>>? targets,
+    bool bots = false,
   }) async {
     if (exiting) throw StateError('正在退出 Station，请等待清理完成。');
     if (_closed || exiting) throw StateError('启动器正在退出');
     if (_changingService) throw StateError('DSH 服务已有停止或重启操作正在进行');
+    if (bots && changingBots) throw StateError('bots 服务正在进行其他操作');
     if (updatingPlugins && targets == null) throw StateError('DSH 插件正在更新');
     final verb = targets != null
         ? '更新插件'
@@ -495,25 +447,27 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
         ? '重启'
         : '停止';
     _changingService = true;
-    if (targets == null) {
-      serviceActionMessage = '正在检查未完成的 DSH 工作…';
-      notifyListeners();
-    }
+    if (bots) changingBots = true;
+    if (targets == null) serviceActionMessage = '正在检查未完成的 DSH 工作…';
+    if (bots || targets == null) notifyListeners();
     String? pending;
     try {
       if (targets != null) {
-        final service = await serviceStatus();
+        await _serviceCommand('status', bots: bots);
+        final service = bots ? _bots : _service;
         if (service.state == ServiceState.stopped ||
             service.state == ServiceState.failed) {
           return await _serviceCommand(
             'update-plugins',
             fields: {'targets': targets},
+            bots: bots,
           );
         }
       }
       final value = await _serviceCommand(
         'inspect-stop',
         fields: {'action': action},
+        bots: bots,
       );
       final inspection = ServiceStopInspection(objectValue(value['stop']));
       if (inspection.stopped) {
@@ -521,6 +475,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
           return await _serviceCommand(
             'update-plugins',
             fields: {'targets': targets},
+            bots: bots,
           );
         }
         if (action == 'restart') await _startService();
@@ -529,6 +484,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       pending = inspection.operationId;
       if (pending == null) throw StateError('DSH 停止检查缺少操作标识');
       _pendingServiceStop = pending;
+      _pendingServiceStopForBots = bots;
       if (_closed) throw StateError('启动器正在退出，已取消 DSH 停止操作');
       var confirmed = false;
       if (inspection.needsConfirmation) {
@@ -564,6 +520,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
             'confirmed': confirmed,
             'targets': ?targets,
           },
+          bots: bots,
         );
         pending = null;
         return result;
@@ -576,15 +533,15 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
           await _serviceCommand(
             'cancel-stop',
             fields: {'operationId': pending},
+            bots: bots,
           );
         }
       } finally {
         _pendingServiceStop = null;
         _changingService = false;
-        if (targets == null) {
-          serviceActionMessage = null;
-          if (!_closed) notifyListeners();
-        }
+        if (bots) changingBots = false;
+        if (targets == null) serviceActionMessage = null;
+        if (!_closed && (bots || targets == null)) notifyListeners();
       }
     }
   }
@@ -610,6 +567,78 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   Future<ServiceStatus> serviceStatus() async {
     await _serviceCommand('status');
     return _service;
+  }
+
+  ServiceStatus _bots = ServiceStatus(
+    state: ServiceState.stopped,
+    ready: false,
+  );
+  ServiceStatus get botsSnapshot => _bots;
+  bool changingBots = false;
+
+  Future<void> startBots() => _withBotsControl(() async {
+    await _serviceCommand('start-service', bots: true);
+  });
+
+  Future<void> openBots() => _withBotsControl(() async {
+    final value = await _serviceCommand('connect-web', bots: true);
+    final url = objectValue(value['connection'])['url'] as String;
+    if (!exiting && !_closed) await native.openUrl(url);
+  });
+
+  Future<void> stopBots(Future<bool> Function(ServiceStopInspection) confirm) =>
+      _withBotsControl(() async {
+        final value = await _serviceCommand(
+          'inspect-stop',
+          fields: {'action': 'stop'},
+          bots: true,
+        );
+        final inspection = ServiceStopInspection(objectValue(value['stop']));
+        if (inspection.stopped) return;
+        final operationId = inspection.operationId;
+        if (operationId == null) throw StateError('bots 停止检查缺少操作标识');
+        var committed = false;
+        try {
+          final confirmed =
+              inspection.needsConfirmation && await confirm(inspection);
+          if (_closed ||
+              exiting ||
+              inspection.needsConfirmation && !confirmed) {
+            return;
+          }
+          await _serviceCommand(
+            'stop-service',
+            fields: {'operationId': operationId, 'confirmed': confirmed},
+            bots: true,
+          );
+          committed = true;
+        } finally {
+          if (!committed && !_closed && !exiting) {
+            await _serviceCommand(
+              'cancel-stop',
+              fields: {'operationId': operationId},
+              bots: true,
+            );
+          }
+        }
+      });
+
+  Future<void> _withBotsControl(Future<void> Function() action) async {
+    if (_closed || exiting || changingBots) return;
+    changingBots = true;
+    notifyListeners();
+    try {
+      await action();
+    } catch (_) {
+      await _serviceCommand(
+        'status',
+        bots: true,
+      ).catchError((Object _) => <String, Object?>{});
+      rethrow;
+    } finally {
+      changingBots = false;
+      if (!_closed) notifyListeners();
+    }
   }
 
   Future<void> setDotTunnelEnabled(bool enabled) =>
@@ -955,30 +984,53 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
 
   Future<void> updatePlugins({String? name}) async {
     if (updatingPlugins || checkingPlugins) return;
-    final targets = [
-      for (final row in plugins)
-        if (row.updatable &&
-            row.latest != null &&
-            (name == null || row.name == name))
-          {'name': row.name, 'version': row.latest!},
-    ];
-    if (targets.isEmpty) return;
+    final eligible = plugins
+        .where(
+          (row) =>
+              row.updatable &&
+              row.latest != null &&
+              (name == null || row.name == name),
+        )
+        .toList();
+    if (eligible.isEmpty) return;
     updatingPlugins = true;
     pluginUpdateResults = [];
     notifyListeners();
     try {
-      final value = await _changeService('stop', targets: targets);
-      final results = value?['pluginUpdates'];
-      if (results is! List) throw const FormatException('缺少插件更新结果');
+      final results = <Map<String, Object?>>[];
+      final restartFailures = <String>[];
+      for (final bots in [false, true]) {
+        final targets = [
+          for (final row in eligible)
+            if ((!row.profiles.contains('default') &&
+                    row.profiles.contains('bots')) ==
+                bots)
+              {'name': row.name, 'version': row.latest!},
+        ];
+        if (targets.isEmpty) continue;
+        final value = await _changeService(
+          'stop',
+          targets: targets,
+          bots: bots,
+        );
+        final rows = value?['pluginUpdates'];
+        if (rows is! List) throw const FormatException('缺少插件更新结果');
+        results.addAll(rows.map(objectValue));
+        final service = bots ? _bots : serviceSnapshot;
+        if (service.state == ServiceState.failed) {
+          restartFailures.add(
+            '${bots ? 'bots' : 'DSH'} 恢复启动失败 · ${service.message ?? '请查看服务日志'}',
+          );
+        }
+      }
       pluginUpdateResults = [
-        for (final row in results.map(objectValue))
+        for (final row in results)
           '${row['name']} ${row['version']}  ${switch (row['status']) {
             'updated' => '已更新',
             'skipped' => row['message'] ?? '已跳过',
             _ => '更新失败 · ${row['message'] ?? '原因未知'}',
           }}',
-        if (serviceSnapshot.state == ServiceState.failed)
-          'DSH 恢复启动失败 · ${serviceSnapshot.message ?? '请查看服务日志'}',
+        ...restartFailures,
       ];
       await checkPlugins();
     } finally {
@@ -1044,6 +1096,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       await _serviceCommand(
         'cancel-stop',
         fields: {'operationId': _pendingServiceStop},
+        bots: _pendingServiceStopForBots,
       );
       _pendingServiceStop = null;
     }

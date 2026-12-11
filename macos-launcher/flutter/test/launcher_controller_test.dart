@@ -137,6 +137,7 @@ Future<({LauncherController model, Directory root})> fixture({
       reason: 'The fixed Flutter test command runs from macos-launcher/flutter',
     );
     for (final name in [
+      'bots-profile.mjs',
       'global-supervisor.mjs',
       'launcher-events.mjs',
       'manager-control.mjs',
@@ -183,6 +184,42 @@ Future<int> responseCode(Uri url) async {
 }
 
 void main() {
+  test('the bots-only plugin update goes to the bots manager', () async {
+    final f = await fixture();
+    final script = File(f.model.script('service-cli.mjs'));
+    await script.writeAsString(r"""
+let body = '';
+for await (const chunk of process.stdin) body += chunk;
+const { type, targets } = JSON.parse(body);
+if (process.argv[5] !== 'bots') throw new Error('Unexpected default profile command');
+const service = { state: 'stopped', ready: false, observedAt: new Date().toISOString() };
+const value = { service, logs: [] };
+if (type === 'update-plugins') {
+  value.pluginUpdates = targets.map(target => ({ ...target, status: 'updated' }));
+} else if (type !== 'status') {
+  throw new Error('Unexpected command: ' + type);
+}
+console.log(JSON.stringify({ ok: true, value }));
+""");
+    await File(f.model.script('plugin-versions.mjs'))
+        .writeAsString('console.log(JSON.stringify({ rows: [] }));');
+    f.model.plugins = [
+      PluginRow({
+        'name': '@kadaliao/dsh-bots',
+        'source': 'bots 配置',
+        'profiles': ['bots'],
+        'current': '0.24.2',
+        'latest': '0.25.0',
+        'status': 'installed',
+        'updatable': true,
+      }),
+    ];
+
+    await f.model.updatePlugins(name: '@kadaliao/dsh-bots');
+
+    expect(f.model.pluginUpdateResults, ['@kadaliao/dsh-bots 0.25.0  已更新']);
+  });
+
   test('startup window preference migrates missing values and preserves storage failures', () async {
     final f = await fixture();
     final native = f.model.native as FixtureNative;

@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { serviceDirectory, redact } from './service-control.mjs'
 import { webDirectory } from './web-control.mjs'
 import { sameStationProcess, stationManager, stationDescendants, stationProcessTable } from './station-processes.mjs'
+import { botsDataRoot } from './bots-profile.mjs'
 
 export const STATION_SHUTDOWN_MS = 10_000
 
@@ -15,7 +16,9 @@ export async function shutdownStation({ dataRoot, deadline = Date.now() + STATIO
     try { process.kill(row.pid, name) }
     catch (error) { if (error.code !== 'ESRCH') report(error) }
   }
-  const roles = [[serviceDirectory(dataRoot), 'service-manager.mjs'], [webDirectory(dataRoot), 'global-supervisor.mjs']]
+  const roles = [[serviceDirectory(dataRoot), 'service-manager.mjs', dataRoot],
+    [webDirectory(dataRoot), 'global-supervisor.mjs', dataRoot],
+    [serviceDirectory(botsDataRoot(dataRoot)), 'service-manager.mjs', botsDataRoot(dataRoot)]]
   progress('正在停止 Station 服务…')
   let readManagers = true
   for (;;) {
@@ -23,7 +26,7 @@ export async function shutdownStation({ dataRoot, deadline = Date.now() + STATIO
     if (readManagers) {
       readManagers = false
       // Releases before Station owned its managers left independently running processes.
-      const records = await Promise.allSettled(roles.map(([directory, marker]) => stationManager(directory, marker, dataRoot, table)))
+      const records = await Promise.allSettled(roles.map(([directory, marker, root]) => stationManager(directory, marker, root, table)))
       for (const record of records) {
         if (record.status === 'rejected') report(record.reason)
         else if (record.value) managers.set(record.value.pid, record.value)

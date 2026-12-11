@@ -101,7 +101,7 @@ for (const [reason, lostOwner] of [
 ]) test(reason, { timeout: 15000 }, async t => {
   const root = await mkdtemp('/private/tmp/dsh-station-owner-')
   await copyFile(join(runtime, 'station-runtime.mjs'), join(root, 'station-runtime.mjs'))
-  for (const name of ['service-control.mjs', 'web-control.mjs', 'station-shutdown.mjs']) {
+  for (const name of ['service-control.mjs', 'web-control.mjs', 'station-shutdown.mjs', 'bots-profile.mjs']) {
     await symlink(join(runtime, name), join(root, name))
   }
   for (const script of ['service-manager.mjs', 'global-supervisor.mjs']) {

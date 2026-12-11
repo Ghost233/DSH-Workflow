@@ -4,7 +4,7 @@ import { createServer, request } from 'node:http'
 const MAX_QUEUED_INPUT = 100 * 1024 * 1024
 
 /** One loopback transport for the same Host. It adds no authentication or business protocol. */
-export async function createServiceAdmission({ url, WebSocket, WebSocketServer }) {
+export async function createServiceAdmission({ url, WebSocket, WebSocketServer, hostname = '127.0.0.1' }) {
   const target = new URL(url), pairs = new Set(), pending = new Set(), protocols = new WeakMap()
   let locked = false, closed = false, failure = '', origin, closing
   const headers = incoming => {
@@ -24,6 +24,8 @@ export async function createServiceAdmission({ url, WebSocket, WebSocketServer }
     const finish = () => { pending.delete(settled.promise); settled.resolve() }
     const outgoing = request({ hostname: target.hostname, port: target.port, path: incoming.url,
       method: incoming.method, headers: headers(incoming.headers) }, upstream => {
+      // Read-only event feeds stay open while the browser is watching the Host.
+      if (incoming.method === 'GET' && /^text\/event-stream(?:;|$)/i.test(upstream.headers['content-type'] ?? '')) finish()
       response.writeHead(upstream.statusCode, upstream.headers); upstream.pipe(response)
     })
     outgoing.on('error', () => { if (!response.headersSent) response.writeHead(502); response.end('DSH 服务暂不可用。'); finish() })
@@ -109,8 +111,8 @@ export async function createServiceAdmission({ url, WebSocket, WebSocketServer }
     server.listen(0, '127.0.0.1', () => { server.removeListener('error', reject); accept() })
   })
   server.on('error', () => { failure = 'DSH 客户端接入服务异常，请检查日志。' })
-  origin = `http://127.0.0.1:${server.address().port}`
-  const address = new URL(target); address.port = String(server.address().port)
+  origin = `http://${hostname}:${server.address().port}`
+  const address = new URL(target); address.hostname = hostname; address.port = String(server.address().port)
   return {
     url: address.href,
     get locked() { return locked },

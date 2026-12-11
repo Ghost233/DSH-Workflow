@@ -17,21 +17,6 @@ function validatedGrant(record) {
   return { kind: 'grant', payload: copy }
 }
 
-/** Parse a user-selected Codex CLI auth.json without returning its contents to the UI. */
-export function importCodexFile(text) {
-  try {
-    const file = JSON.parse(text), tokens = file.tokens
-    if (!tokens || file.auth_mode && file.auth_mode !== 'chatgpt') throw new Error()
-    const access = tokens.access_token, refresh = tokens.refresh_token
-    if (typeof access !== 'string' || access.length > 32_000 || typeof refresh !== 'string' || refresh.length > 32_000) throw new Error()
-    const parts = access.split('.')
-    if (parts.length !== 3) throw new Error()
-    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
-    const accountId = tokens.account_id || claims['https://api.openai.com/auth']?.chatgpt_account_id
-    return validatedGrant({ kind: 'grant', payload: { type: 'oauth', access, refresh, expires: claims.exp * 1000, accountId } })
-  } catch { throw new Error('无法读取 Codex CLI 认证文件。') }
-}
-
 /** Store profiles in DSH's credential provider; its fixed Codex record remains the active one. */
 export function createCodexAccounts(credentials) {
   let queue = Promise.resolve()

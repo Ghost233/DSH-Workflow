@@ -53,8 +53,6 @@ class NativeBridge {
       channel.invokeMethod<void>('openUrl', url);
   Future<String?> chooseDotClientDirectory() =>
       channel.invokeMethod<String>('chooseDotClientDirectory');
-  Future<String?> chooseCodexAuthFile() =>
-      channel.invokeMethod<String>('chooseCodexAuthFile');
   Future<bool> setEntryManaged(bool managed) async =>
       await channel.invokeMethod<bool>('setEntryManaged', managed) ?? false;
   Future<void> savePreferences(

@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { readPluginConfiguration, readStartupChecklist } from './plugin-configuration.mjs'
 import { pluginDependencySpec, isProfilePlugin } from './delivery-manifest.mjs'
 import { fetchGitHubPluginLatest, isGitHubReleaseDependency, readGitHubPluginCatalog } from './github-release-plugins.mjs'
-const LIVE_COMPACT = 'dsh-live-compact'
+import { BOTS_PACKAGE, DEFAULT_ONLY_PLUGIN, botsDataRoot, botsHome, isBotsPackage } from './bots-profile.mjs'
 const packageName = value => typeof value === 'string' && /^(?:@[a-z0-9_][a-z0-9._-]*\/)?[a-z0-9_][a-z0-9._-]*$/i.test(value)
 export const exactVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value)
 export const isRegistryDependency = (name, spec) => packageName(name) && typeof spec === 'string' && !/[:/#]/.test(spec)
@@ -88,6 +88,28 @@ async function fetchNpmLatest(name, registry) {
   return manifest.version
 }
 
+async function botsPluginRow(dataRoot, registry, fetchLatest) {
+  const profile = join(botsHome(botsDataRoot(dataRoot)), 'profiles/bots')
+  const row = { name: BOTS_PACKAGE, profiles: ['bots'], source: 'bots 配置',
+    current: null, expected: null, latest: null, updatable: false }
+  try {
+    const installed = await installedPackage(profile, BOTS_PACKAGE)
+    if (!installed) return { ...row, status: 'missing', note: '首次启动 bots 时安装' }
+    const current = installed.version
+    Object.assign(row, { current, status: 'installed',
+      supportedDsh: declaredDshVersions(installed), latestSupportedDsh: latestDeclaredDsh(installed) })
+    if (registry) {
+      try {
+        row.latest = await fetchLatest(BOTS_PACKAGE, registry)
+        row.updatable = Boolean(installed.dsh?.bundle) && compareVersions(row.latest, current) === 1
+      } catch { row.latestStatus = 'unavailable' }
+    }
+    return row
+  } catch (error) {
+    return { ...row, status: 'error', note: `无法读取 bots 已安装插件：${error.message}` }
+  }
+}
+
 /** Read installed versions and query the configured release channel. */
 export async function checkPluginVersions({ resourcesRoot, dataRoot, home = process.env.DSH_HOME || join(homedir(), '.dsh'),
   profileName, fetchLatest = fetchNpmLatest, fetchGitHubLatest = fetchGitHubPluginLatest } = {}) {
@@ -105,7 +127,7 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
   const profileSource = 'DSH 当前配置'
   const profileManifest = await jsonFile(join(profile, 'package.json'))
   for (const [name, spec] of Object.entries(profileManifest?.dependencies ?? {})) {
-    if (name === LIVE_COMPACT || !packageName(name) || typeof spec !== 'string') continue
+    if (!packageName(name) || typeof spec !== 'string') continue
     let installed
     try { installed = await installedPackage(profile, name) }
     catch (error) {
@@ -124,7 +146,7 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
       note: local ? '本地或 Git 依赖；在 DSH 插件页面管理' : current ? '实际安装版本；不查询 npm latest' : '未找到实际安装包；不把依赖声明当成实际版本' })
   }
   for (const name of profileManifest?.dsh?.profile?.bundles ?? []) {
-    if (name === LIVE_COMPACT || typeof name !== 'string' || rows.some(row => row.name === name)) continue
+    if (typeof name !== 'string' || rows.some(row => row.name === name)) continue
     if (!packageName(name)) {
       rows.push({ source: `${profileSource} Bundle`, name, current: null, latest: null,
         status: 'local', note: '路径型 Bundle；不按 npm latest 判断' })
@@ -234,7 +256,7 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
       row.latest = await fetchLatest(row.name, configuration.registry)
       const spec = profileManifest?.dependencies?.[row.name]
       if (configuration.npmStartup === 'profile' && row.source === profileSource && row.status === 'installed'
-        && installedBundles.has(row.name) && !row.name.startsWith('@deepseek-ai/dsh-') && isRegistryDependency(row.name, spec)
+        && installedBundles.has(row.name) && !isBotsPackage(row.name) && !row.name.startsWith('@deepseek-ai/dsh-') && isRegistryDependency(row.name, spec)
         && compareVersions(row.latest, row.current) === 1) {
         row.updatable = true
         row.note = '可在 Station 更新，更新后由 DSH 加载'
@@ -265,6 +287,10 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
       } catch { row.latestStatus = 'unavailable' }
     }))
   }
+  for (const row of rows) {
+    row.profiles = row.name === DEFAULT_ONLY_PLUGIN || isBotsPackage(row.name) ? ['default'] : ['default', 'bots']
+  }
+  if (dataRoot) rows.push(await botsPluginRow(dataRoot, configuration?.registry, fetchLatest))
   return { checkedAt: new Date().toISOString(), rows, actualScope: 'installed-files', policy: configuration?.npmStartup === 'profile'
     ? '插件通过 DSH profile 管理；最新版本来自 npm latest 或指定插件的 GitHub 稳定发布。本地盘点不代表已经在 Host 加载。'
     : '随本仓库 DMG 统一更新；本地盘点不代表已经在 Host 加载' }

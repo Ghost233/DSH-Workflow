@@ -9,7 +9,6 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { copyProjectIntegration } from '../project-resources.mjs'
 import { serveManager } from './service-manager.mjs'
 import { serviceRequest, serviceSocket } from './service-control.mjs'
-import { connectModelRpc } from './model-rpc.mjs'
 
 test('an isolated packaged daily Host owns Codex authorization and retains its grant after restart', { timeout: 90_000 }, async t => {
   const artifact = process.env.DSH_SERVICE_TEST_RESOURCES
@@ -67,7 +66,12 @@ export function apply(ctx) {
   async function start() {
     const started = await serviceRequest(socket, { type: 'start-service', permissionMode: 'workspace-write' }, 45_000)
     assert.equal(started.service.ready, true)
-    return connectModelRpc(dataRoot, resources)
+    const { connection: { url } } = await serviceRequest(socket, { type: 'connect-web', runtimeVersion })
+    const login = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10_000) })
+    const cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
+    await login.arrayBuffer()
+    assert.ok([200, 303].includes(login.status) && cookie)
+    return { url, cookie }
   }
   async function stop() {
     const inspection = (await serviceRequest(socket, { type: 'inspect-stop', action: 'stop' })).stop
@@ -75,19 +79,20 @@ export function apply(ctx) {
     const stopped = await serviceRequest(socket, { type: 'stop-service', operationId: inspection.operationId, confirmed: true }, 30_000)
     assert.equal(stopped.service.state, 'stopped')
   }
-  let rpc = await start()
-  const call = (method, args = {}) => rpc.codex(method, args)
-  const url = (await serviceRequest(socket, { type: 'connect-web', runtimeVersion })).connection.url
-  const login = await fetch(url, { redirect: 'manual' })
-  const cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
-  await login.arrayBuffer()
-  const statusResponse = await fetch(new URL('/api/station-codex-auth/status', url), {
-    method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: '{}',
+  let connection = await start()
+  const post = (path, args = {}) => fetch(new URL(path, connection.url), {
+    method: 'POST', headers: { cookie: connection.cookie, 'content-type': 'application/json' },
+    body: JSON.stringify(args), signal: AbortSignal.timeout(30_000),
   })
-  assert.equal(statusResponse.status, 200)
-  assert.deepEqual((await statusResponse.json()).value, { available: true, configured: false, inFlight: false, accounts: [] })
+  async function call(method, args) {
+    const response = await post(`/api/station-codex-auth/${method}`, args)
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.equal(body.ok, true)
+    return body.value
+  }
   assert.deepEqual(await call('status'), { available: true, configured: false, inFlight: false, accounts: [] })
-  const unauthenticated = await fetch(new URL('/api/station-codex-auth/status', url), {
+  const unauthenticated = await fetch(new URL('/api/station-codex-auth/status', connection.url), {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(3000),
   })
   assert.equal(unauthenticated.status, 401)
@@ -101,7 +106,7 @@ export function apply(ctx) {
   assert.equal(result.done, true)
   assert.ok(result.events.some(event => event.type === 'cancelled'))
   assert.equal((await call('status')).configured, false)
-  const written = await fetch(new URL('/api/fixture-codex/write', url), { method: 'POST', headers: { cookie } })
+  const written = await post('/api/fixture-codex/write')
   assert.equal(written.status, 200)
   const saved = await call('status')
   assert.equal(saved.configured, true)
@@ -110,13 +115,13 @@ export function apply(ctx) {
     type: 'oauth', access: 'second-access', refresh: 'second-refresh', expires: 1, accountId: 'second',
   } } })
   assert.equal((await call('status')).accounts.length, 2)
-  assert.equal((await fetch(new URL('/api/fixture-codex/refresh', url), { method: 'POST', headers: { cookie } })).status, 200)
+  assert.equal((await post('/api/fixture-codex/refresh')).status, 200)
   await call('select', { id: second.id })
   assert.equal((await call('status')).accounts.find(row => row.id === second.id).active, true)
   await call('select', { id: 'existing' })
-  assert.deepEqual(await (await fetch(new URL('/api/fixture-codex/check', url), { method: 'POST', headers: { cookie } })).json(), { refreshed: true })
+  assert.deepEqual(await (await post('/api/fixture-codex/check')).json(), { refreshed: true })
   await stop()
-  rpc = await start()
+  connection = await start()
   const restored = await call('status')
   assert.equal(restored.available, true)
   assert.equal(restored.configured, true)

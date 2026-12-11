@@ -1,10 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { checkPluginVersions, compareVersions, declaredDshVersions, latestDeclaredDsh } from './plugin-versions.mjs'
+import { BOTS_PACKAGE, DEFAULT_ONLY_PLUGIN, botsDataRoot, botsHome, prepareBotsProfile } from './bots-profile.mjs'
+import { updateProfilePlugins } from './profile-plugin-update.mjs'
 
 test('readonly version inspection uses packaged pins and actual installation without npm latest or historical overrides', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-readonly-versions-'))
@@ -126,6 +129,73 @@ test('an independently installed GitHub skill Bundle appears once with its actua
   assert.equal(rows[0].source, 'DSH 当前配置')
 })
 
+test('a normal npm update replaces only the bots bundle and survives profile preparation', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-plugin-profiles-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const home = join(root, 'home'), dataRoot = join(root, 'data'), resourcesRoot = join(root, 'resources')
+  const botHome = botsHome(botsDataRoot(dataRoot)), workflow = join(resourcesRoot, 'workflow')
+  const registry = 'https://registry.npmjs.org/'
+  const defaultProfile = join(home, 'profiles/desktop')
+  const sharedManifest = { dependencies: { 'shared-plugin': '1.0.0', [DEFAULT_ONLY_PLUGIN]: '1.0.0' } }
+  for (const name of Object.keys(sharedManifest.dependencies)) {
+    const dir = join(defaultProfile, 'node_modules', name)
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0' }))
+  }
+  const sharedBytes = JSON.stringify(sharedManifest)
+  await writeFile(join(defaultProfile, 'package.json'), sharedBytes)
+  await mkdir(workflow, { recursive: true })
+  const config = JSON.stringify({ registry, npmStartup: 'profile', plugins: [] })
+  await writeFile(join(workflow, 'project-plugins.json'), config)
+  await writeFile(join(workflow, 'dsh-runtime.json'), JSON.stringify({ version: '0.2.3' }))
+  await writeFile(join(workflow, 'project-plugins.lock.json'), JSON.stringify({ registry, schema: 1, harnessVersion: '0.2.3',
+    manifestSha256: createHash('sha256').update(config).digest('hex'), plugins: [] }))
+  const report = async () => Object.fromEntries((await checkPluginVersions({ resourcesRoot, dataRoot, home,
+    fetchLatest: async name => name === BOTS_PACKAGE ? '0.25.0' : '1.0.0' })).rows.map(row => [row.name, row]))
+  const before = await report()
+  assert.deepEqual(before['shared-plugin'].profiles, ['default', 'bots'])
+  assert.deepEqual(before[DEFAULT_ONLY_PLUGIN].profiles, ['default'])
+  assert.deepEqual(before[BOTS_PACKAGE].profiles, ['bots'])
+  assert.equal(before[BOTS_PACKAGE].status, 'missing')
+
+  const manifest = version => JSON.stringify({ name: BOTS_PACKAGE, version, dsh: { bundle: { patch: './cordis.patch.yml' } } })
+  const installedDir = join(botHome, 'packages', 'dsh-bots-0.24.2')
+  const installedLink = join(botHome, 'profiles/bots/node_modules', BOTS_PACKAGE)
+  await mkdir(botHome, { recursive: true, mode: 0o700 })
+  await mkdir(join(botHome, 'profiles/bots'), { recursive: true, mode: 0o700 })
+  await mkdir(installedDir, { recursive: true })
+  await mkdir(join(installedLink, '..'), { recursive: true })
+  await writeFile(join(installedDir, 'package.json'), manifest('0.24.2'))
+  await symlink(installedDir, installedLink)
+  const installed = (await report())[BOTS_PACKAGE]
+  assert.equal(installed.current, '0.24.2')
+  assert.equal(installed.status, 'installed')
+  assert.equal(installed.updatable, true)
+
+  const packageDir = join(root, 'package')
+  await mkdir(packageDir)
+  await writeFile(join(packageDir, 'package.json'), manifest('0.25.0'))
+  const archive = execFileSync('/usr/bin/tar', ['-czf', '-', '-C', root, 'package'])
+  const integrity = 'sha512-' + createHash('sha512').update(archive).digest('base64')
+  let corrupt = true
+  t.mock.method(globalThis, 'fetch', async url => url.pathname.endsWith('/0.25.0')
+    ? Response.json({ name: BOTS_PACKAGE, version: '0.25.0', dist: { integrity } })
+    : new Response(corrupt ? 'corrupt' : archive))
+  const targets = [{ name: BOTS_PACKAGE, version: '0.25.0' }]
+  await assert.rejects(updateProfilePlugins({ resources: resourcesRoot, home, targets }), /bots profile/)
+  const update = () => updateProfilePlugins({ resources: resourcesRoot, home: botHome, targets, bots: true })
+  await assert.rejects(update(), /完整性/)
+  assert.equal((await report())[BOTS_PACKAGE].current, '0.24.2')
+  corrupt = false
+  assert.deepEqual(await update(), [{ ...targets[0], status: 'updated' }])
+  const prepared = await prepareBotsProfile({ home: botHome, sharedHome: home, sharedProfile: defaultProfile,
+    manifest: sharedManifest, registry })
+  const projection = JSON.parse(await readFile(join(prepared.profile, 'package.json'), 'utf8'))
+  assert.equal(projection.dependencies[BOTS_PACKAGE], '0.25.0')
+  assert.equal((await report())[BOTS_PACKAGE].updatable, false)
+  assert.equal(await readFile(join(defaultProfile, 'package.json'), 'utf8'), sharedBytes)
+})
+
 test('version report compares SemVer without treating a prerelease as newer than stable', () => {
   assert.equal(compareVersions('1.2.3-rc.2', '1.2.3'), -1)
   assert.equal(compareVersions('1.2.3', '1.2.3-rc.2'), 1)
@@ -171,13 +241,15 @@ test('profile versions report registry latest separately from installed and pack
   t.mock.method(globalThis, 'fetch', async url => {
     requested.push(url.href)
     if (url.pathname.includes(optional)) throw new Error('registry temporarily unavailable')
-    const name = url.pathname.includes(missing) ? missing : tracked
+    const name = url.pathname.includes(missing) ? missing : url.pathname.includes(liveCompact) ? liveCompact : tracked
     return Response.json({ name, version: '2.3.4' })
   })
   const report = await checkPluginVersions({ resourcesRoot: resources, home })
   const byName = Object.fromEntries(report.rows.map(row => [row.name, row]))
-  assert.equal(byName[liveCompact], undefined, 'Live Compact is managed only by DSH')
-  assert.deepEqual(requested.sort(), [tracked, missing, optional].map(name => `${registry}${encodeURIComponent(name)}/latest`).sort())
+  assert.equal(byName[liveCompact].current, '1.1.12')
+  assert.equal(byName[liveCompact].source, 'DSH 当前配置')
+  assert.equal(byName[liveCompact].updatable, true)
+  assert.deepEqual(requested.sort(), [tracked, missing, optional, liveCompact].map(name => `${registry}${encodeURIComponent(name)}/latest`).sort())
   assert.equal(byName[tracked].current, installed[tracked])
   assert.equal(byName[tracked].expected, null)
   assert.equal(byName[tracked].latest, '2.3.4', 'latest is the npm tag, even if the installed prerelease is newer')
@@ -196,7 +268,7 @@ test('profile versions report registry latest separately from installed and pack
   assert.equal(byName['linked-plugin'].latest, null)
   assert.equal(byName[source].latest, null)
   assert.equal(byName[source].expected, version)
-  assert.ok(report.rows.every(row => row.updatable === false))
+  assert.deepEqual(report.rows.filter(row => row.updatable).map(row => row.name), [liveCompact])
   assert.equal(await readFile(profilePath, 'utf8'), profileBytes)
 
   const dataRoot = join(root, 'data')

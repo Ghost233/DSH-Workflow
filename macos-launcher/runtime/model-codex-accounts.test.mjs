@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createCodexAccounts, importCodexFile } from './model-codex-accounts.mjs'
+import { createCodexAccounts } from './model-codex-accounts.mjs'
 
 const active = 'llm-pi-ai/openai-codex'
 const grant = value => ({ kind: 'grant', payload: { type: 'oauth', access: `access-${value}`,
@@ -103,15 +103,4 @@ test('a refreshed new credential remains identifiable after an interrupted switc
   const restored = createCodexAccounts(credentials)
   assert.equal((await restored.list()).accounts.find(row => row.id === added.id).active, true)
   assert.equal(credentials.records.get(active).payload.refresh, 'rotated-refresh')
-})
-
-test('Codex CLI file parsing accepts refreshable OAuth credentials without exposing them', () => {
-  const payload = Buffer.from(JSON.stringify({ exp: 2_000_000_000, 'https://api.openai.com/auth': { chatgpt_account_id: 'acct' } })).toString('base64url')
-  const record = importCodexFile(JSON.stringify({ auth_mode: 'chatgpt', tokens: {
-    access_token: `header.${payload}.signature`, refresh_token: 'fixture-secret', account_id: 'acct',
-  } }))
-  assert.equal(record.payload.accountId, 'acct')
-  assert.equal(record.payload.expires, 2_000_000_000_000)
-  assert.throws(() => importCodexFile(JSON.stringify({ OPENAI_API_KEY: 'key' })), /Codex/)
-  assert.throws(() => importCodexFile('{broken'), /Codex/)
 })

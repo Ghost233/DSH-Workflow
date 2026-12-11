@@ -4,6 +4,12 @@
     "repository": "Ghost233/ghost-agent-market"
   },
   {
+    "package": "dsh-requirements-mode",
+    "repository": "Ghost233/DSH-Requirements-Mode",
+    "tagPrefix": "v",
+    "legacyUnversionedAsset": true
+  },
+  {
     "package": "ghost-agent-sentinel",
     "repository": "Ghost233/GhostAgentSentinel",
     "tagPrefix": "v",

@@ -280,7 +280,7 @@ class AppDelegate: FlutterAppDelegate {
             "password": self.loadPassword() as Any, "loginStatus": self.loginStatus(),
           ])
         case "startStationManager":
-          guard !self.quitRequested, let role = call.arguments as? String, role == "service" || role == "web" else {
+          guard !self.quitRequested, let role = call.arguments as? String, ["service", "web", "bots"].contains(role) else {
             throw self.failure("Station 无法启动此后台服务。")
           }
           try self.sendStationCommand(["type": role]); result(nil)
@@ -294,16 +294,6 @@ class AppDelegate: FlutterAppDelegate {
           panel.prompt = "选择目录"
           panel.message = "选择现有 Tunnel 客户端及运行凭据所在的私有目录。"
           panel.begin { response in result(response == .OK ? panel.url?.resolvingSymlinksInPath().path : nil) }
-        case "chooseCodexAuthFile":
-          let panel = NSOpenPanel()
-          panel.canChooseDirectories = false
-          panel.canChooseFiles = true
-          panel.allowsMultipleSelection = false
-          panel.showsHiddenFiles = true
-          panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
-          panel.prompt = "选择认证文件"
-          panel.message = "选择 Codex CLI 的 auth.json。"
-          panel.begin { response in result(response == .OK ? panel.url?.path : nil) }
         #if DEBUG
         case "debugState": result(["entryVisible": self.statusItem?.isVisible ?? false,
           "windowVisible": self.mainFlutterWindow?.isVisible ?? false,

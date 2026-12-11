@@ -1,9 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createCodexAuthorizationBridge, apply } from './model-authorization-bridge.mjs'
-import { runCodexAuthorization } from './model-authorization.mjs'
 
 function fixtureContext() {
   const records = new Map()
@@ -118,39 +116,4 @@ test('a provider failure is reported without forwarding its private diagnostic',
     assert.equal(JSON.stringify(result).includes('fixture-secret-from-provider'), false)
     assert.equal((await bridge.status()).configured, false)
   } finally { bridge.dispose() }
-})
-
-test('the Station relay forwards an answer privately and reports completion', async () => {
-  const input = new EventEmitter(), events = [], calls = []
-  let step = 0
-  const callback = 'http://localhost:1455/auth/callback?code=fixture-secret&state=fixture'
-  const call = async (method, args) => {
-    calls.push({ method, args })
-    if (method === 'start') return { id: 'attempt' }
-    if (method === 'answer') return { accepted: true }
-    if (method === 'poll' && step++ === 0) return { events: [{ type: 'prompt' }], done: false }
-    if (method === 'poll') return { events: [{ type: 'authorized' }], done: true }
-    throw new Error('unexpected call')
-  }
-  await runCodexAuthorization(call, { input, send(event) {
-    events.push(event)
-    if (event.type === 'prompt') input.emit('line', JSON.stringify({ type: 'answer', value: callback }))
-  } })
-  assert.deepEqual(events.map(event => event.type), ['prompt', 'authorized'])
-  assert.equal(JSON.stringify(events).includes('fixture-secret'), false)
-  assert.equal(calls.find(call => call.method === 'answer').args.value, callback)
-})
-
-test('closing the Station interaction cancels the Host attempt', async () => {
-  const input = new EventEmitter(), calls = [], events = []
-  const call = async (method) => {
-    calls.push(method)
-    if (method === 'start') { queueMicrotask(() => input.emit('close')); return { id: 'attempt' } }
-    if (method === 'cancel') return { cancelled: true }
-    if (method === 'poll') return { events: [{ type: 'cancelled' }], done: true }
-    throw new Error('unexpected call')
-  }
-  await runCodexAuthorization(call, { input, send: event => events.push(event) })
-  assert.deepEqual(calls, ['start', 'cancel', 'poll'])
-  assert.deepEqual(events, [{ type: 'cancelled' }])
 })
