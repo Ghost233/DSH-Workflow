@@ -279,7 +279,9 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
         const owned = fork(script,
           [resources, profile.profile, join(dataRoot, 'global/.dsh-workflow/desktop'), profile.overlay,
             ...(sharedHome ? ['bots', ...profile.sharedPatches] : [])], {
-            execPath: executable, execArgv: ['--expose-internals', '--max-old-space-size=16384'], cwd: profile.profile,
+            execPath: executable,
+            execArgv: ['--expose-internals', sharedHome ? '--max-old-space-size=16384' : '--max-old-space-size=8192'],
+            cwd: profile.profile,
             env: hostEnvironment,
             stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
           })
