@@ -137,6 +137,7 @@ Future<({LauncherController model, Directory root})> fixture({
       reason: 'The fixed Flutter test command runs from macos-launcher/flutter',
     );
     for (final name in [
+      'bots-profile.mjs',
       'global-supervisor.mjs',
       'launcher-events.mjs',
       'manager-control.mjs',
