@@ -34,8 +34,15 @@ export async function createServiceAdmission({ url, WebSocket, WebSocketServer, 
     response.once('finish', finish)
     incoming.pipe(outgoing)
   })
-  const websocketServer = new WebSocketServer({ noServer: true,
-    handleProtocols: (_offered, incoming) => protocols.get(incoming) || false })
+  const websocketOptions = { noServer: true, handleProtocols: (_offered, incoming) => protocols.get(incoming) || false }
+  const websocketServer = new WebSocketServer(websocketOptions)
+  // Session history is large on weak links. Compress only the remote mux hop to the client.
+  const remoteMuxServer = new WebSocketServer({ ...websocketOptions, perMessageDeflate: {
+    zlibDeflateOptions: { level: 9, memLevel: 9 },
+    serverNoContextTakeover: true,
+    clientNoContextTakeover: true,
+    threshold: 1024,
+  } })
   const closeOther = (other, code, reason) => {
     if (other.readyState === WebSocket.CLOSED) return
     if ([1006, 1015].includes(code)) other.terminate()
@@ -51,12 +58,13 @@ export async function createServiceAdmission({ url, WebSocket, WebSocketServer, 
   }
   server.on('upgrade', (incoming, socket, head) => {
     if (closed || locked) { socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n'); return }
-    let upstream
+    let upstream, downstream
     try {
       const offered = incoming.headers['sec-websocket-protocol']?.split(',').map(value => value.trim()) ?? []
       const forwarded = headers(incoming.headers)
       for (const name of ['sec-websocket-key', 'sec-websocket-version', 'sec-websocket-protocol', 'sec-websocket-extensions', 'connection', 'upgrade']) delete forwarded[name]
       const path = new URL(incoming.url, 'http://127.0.0.1')
+      downstream = path.pathname === '/api/remote.mux' ? remoteMuxServer : websocketServer
       const address = new URL(target.origin)
       address.protocol = 'ws:'; address.pathname = path.pathname; address.search = path.search
       upstream = new WebSocket(address, offered, { headers: forwarded, perMessageDeflate: false })
@@ -72,7 +80,7 @@ export async function createServiceAdmission({ url, WebSocket, WebSocketServer, 
       socket.removeListener('close', disconnected)
       if (closed || socket.destroyed) { upstream.close(); return }
       protocols.set(incoming, upstream.protocol)
-      websocketServer.handleUpgrade(incoming, socket, head, client => {
+      downstream.handleUpgrade(incoming, socket, head, client => {
         const pair = { client, upstream, queued: [], bytes: 0, held: locked }
         pairs.add(pair)
         if (locked) client.pause()
@@ -149,7 +157,7 @@ export async function createServiceAdmission({ url, WebSocket, WebSocketServer, 
         for (const pair of pairs) { pair.client.resume(); pair.upstream.resume(); pair.client.close(1001, 'DSH service stopped'); pair.upstream.close(1001, 'DSH service stopped') }
         const timeout = setTimeout(() => { for (const pair of pairs) { pair.client.terminate(); pair.upstream.terminate() } }, 1000)
         try {
-          await Promise.all([new Promise(accept => { server.close(accept); server.closeAllConnections() }), new Promise(accept => websocketServer.close(accept))])
+          await Promise.all([new Promise(accept => { server.close(accept); server.closeAllConnections() }), ...[websocketServer, remoteMuxServer].map(wss => new Promise(accept => wss.close(accept)))])
         } finally { clearTimeout(timeout) }
       })()
     },

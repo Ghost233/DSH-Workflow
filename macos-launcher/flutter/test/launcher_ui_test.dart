@@ -1,3 +1,4 @@
+import 'package:dsh_workflow_launcher/dot_guided_setup_dialog.dart';
 import 'package:dsh_workflow_launcher/launcher_controller.dart';
 import 'package:dsh_workflow_launcher/main.dart';
 import 'package:dsh_workflow_launcher/native_bridge.dart';
@@ -40,7 +41,100 @@ class UiNative extends NativeBridge {
   }
 }
 
+class GithubBindingController extends LauncherController {
+  GithubBindingController() : super(UiNative());
+  (String, String, bool)? saved;
+
+  @override
+  Future<void> bindGithubPlugin(
+    String name,
+    String repository, {
+    bool standardTag = false,
+  }) async {
+    saved = (name, repository, standardTag);
+  }
+}
+
 void main() {
+  testWidgets('Station binds existing plugins directly to GitHub releases', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final model = GithubBindingController();
+    await model.initialize();
+    model.plugins = [
+      PluginRow({
+        'name': 'dsh-user-owned',
+        'source': 'DSH 当前配置',
+        'current': '1.0.0',
+        'status': 'local',
+        'githubBindable': true,
+      }),
+      PluginRow({
+        'name': 'fixed-plugin',
+        'source': 'DSH 内置 Bundle',
+        'current': '1.0.0',
+        'status': 'coupled',
+      }),
+    ];
+    await tester.pumpWidget(LauncherApp(controller: model));
+    await tester.tap(find.text('插件'));
+    await tester.pumpAndSettle();
+    expect(find.text('绑定 GitHub'), findsOneWidget);
+    await tester.tap(find.text('绑定 GitHub'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), 'Owner/Repo');
+    await tester.tap(find.text('单插件仓库：使用 v版本 标签'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存绑定'));
+    await tester.pumpAndSettle();
+    expect(model.saved, ('dsh-user-owned', 'Owner/Repo', true));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await model.close();
+    model.dispose();
+  });
+
+  testWidgets('paired Dot dialog contains no separate direct-send setting', (
+    tester,
+  ) async {
+    Map<String, Object?>? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              result = await showDialog<Map<String, Object?>>(
+                context: context,
+                builder: (_) => DotGuidedSetupDialog(
+                  native: UiNative(),
+                  load: () async => {
+                    'clientAvailable': true,
+                    'keyAvailable': true,
+                    'paired': true,
+                    'tunnelId': 'tunnel_0123456789abcdef0123456789abcdef',
+                  },
+                ),
+              );
+            },
+            child: const Text('配置连接'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('配置连接'));
+    await tester.pumpAndSettle();
+    expect(find.text('配置 Dot 连接'), findsOneWidget);
+    expect(find.text('允许已配对的 Dot 发送会话消息'), findsNothing);
+    expect(find.text('保存配对'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(result, isNull);
+  });
+
   testWidgets('management exposes Web without Desktop controls', (
     tester,
   ) async {

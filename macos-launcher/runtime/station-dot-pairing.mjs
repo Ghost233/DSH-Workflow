@@ -9,13 +9,19 @@ import { validateStationDotClientFiles } from './dsh-dot-tunnel-composition.mjs'
 
 const name = 'station-dot-pairing.json'
 const limit = 16 * 1024
+const testSession = /^session-[A-Za-z0-9_-]{1,120}$/
 const bad = () => new Error('station_dot_pairing_invalid')
 
 function parse(value) {
-  if (!value || Object.keys(value).sort().join(',') !== 'observation,transport') throw bad()
+  if (!value || !Object.hasOwn(value,'observation') || !Object.hasOwn(value,'transport') ||
+      Object.keys(value).some(k=>!['observation','transport','directTestSessionId','directPromptEnabled'].includes(k))) throw bad()
+  // Older 1.0.3 pairings may contain the retired key; ignore it without rewriting.
+  const optedIn=Object.hasOwn(value,'directTestSessionId')
+  if(optedIn&&(value.observation?.globalActiveList!==true||typeof value.directTestSessionId!=='string'||!testSession.test(value.directTestSessionId)))throw bad()
   return {
     observation: validateObservationConfig(value.observation),
     transport: validateStationDotTunnelConfig(value.transport),
+    ...(optedIn?{directTestSessionId:value.directTestSessionId}:{}),
   }
 }
 
@@ -61,9 +67,15 @@ export async function saveStationDotPairing(directory, input) {
   if (!privateDir.isDirectory() || privateDir.uid !== process.getuid() || (privateDir.mode & 0o777) !== 0o700)
     throw bad()
   validateStationDotClientFiles(transport)
+  await writePairing(directory,{observation,transport})
+}
+
+async function writePairing(directory,pairing) {
+  const dir=await lstat(directory)
+  if(!dir.isDirectory()||dir.uid!==process.getuid()||(dir.mode&0o777)!==0o700)throw bad()
   const temp = join(directory, name + '.' + randomUUID())
   try {
-    await writeFile(temp, JSON.stringify({observation, transport}) + '\n', {flag:'wx',mode:0o600})
+    await writeFile(temp, JSON.stringify(pairing) + '\n', {flag:'wx',mode:0o600})
     await rename(temp, join(directory, name))
   } finally { await rm(temp, {force:true}) }
 }

@@ -279,7 +279,9 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
         const owned = fork(script,
           [resources, profile.profile, join(dataRoot, 'global/.dsh-workflow/desktop'), profile.overlay,
             ...(sharedHome ? ['bots', ...profile.sharedPatches] : [])], {
-            execPath: executable, execArgv: ['--expose-internals', '--max-old-space-size=16384'], cwd: profile.profile,
+            execPath: executable,
+            execArgv: ['--expose-internals', '--max-old-space-size=16384'],
+            cwd: profile.profile,
             env: hostEnvironment,
             stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
           })
@@ -478,7 +480,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
         }
         updates.publish()
         try {
-          pluginUpdates = await updatePlugins({ resources, home, targets: input.targets, bots: Boolean(sharedHome) })
+          pluginUpdates = await updatePlugins({ resources, home, dataRoot, targets: input.targets, bots: Boolean(sharedHome) })
         } catch (error) {
           pluginUpdates = input.targets.map(({ name, version }) => ({ name, version, status: 'failed', message: redact(error.message) }))
         }

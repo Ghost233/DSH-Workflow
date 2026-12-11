@@ -228,6 +228,23 @@ print('unexpected gh operation',file=sys.stderr);sys.exit(2)
         self.pubspec.write_text('version: 0.2.4+1\n')
         self.assertIn('Flutter', self.cli('--dry-run').stderr)
 
+    def test_official_develop_zip_requires_the_exact_origin_version_and_architecture(self):
+        pin_path = self.repo / 'macos-launcher/desktop-release.json'
+        url = self.desktop_pin['url'].replace('/mac-arm64/', '/mac-arm64/develop/')
+        for source, passes in [(url, True),
+                               (url.replace('download.deepseek.com', 'example.test'), False),
+                               (url.replace('-mac-arm64.zip', '-mac-x64.zip'), False),
+                               (url.replace('0.2.1-alpha.2', '0.2.1-alpha.3'), False),
+                               (url.replace('/develop/', '/unverified/'), False)]:
+            with self.subTest(source=source):
+                pin_path.write_text(json.dumps({**self.desktop_pin, 'url': source}))
+                self.git('add', 'macos-launcher/desktop-release.json')
+                self.git('commit', '--allow-empty', '-m', 'Develop ZIP provenance fixture')
+                self.git('push', str(self.remote), 'main')
+                self.git('fetch', str(self.remote), 'main:refs/remotes/origin/main')
+                result = self.cli('--dry-run')
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+
     def test_dmg_requires_verified_official_provenance_and_exact_filename(self):
         pin_path = self.repo / 'macos-launcher/desktop-release.json'
         official = {**self.desktop_pin, 'format': 'dmg',

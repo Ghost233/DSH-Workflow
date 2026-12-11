@@ -15,7 +15,7 @@ function make(prompt){
     consumeOwnerGrant:(grant,requested)=>JSON.stringify(grant)===JSON.stringify(requested)
   })
 }
-test('only queues exact permitted target, preserves text, reports inbox admission not execution',async()=>{
+test('steers only the exact permitted target, preserves text, reports inbox admission not execution',async()=>{
   const accept=[]
   const send=make(async (...args)=>{accept.push(args);return {accepted:true}})
   const id=randomUUID(), grant=approval('station_a',body,id)
@@ -27,14 +27,14 @@ test('only queues exact permitted target, preserves text, reports inbox admissio
   assert.deepEqual(await send(args),{requestId:id,state:'inbox_accepted'})
   assert.deepEqual(await send(args),{requestId:id,state:'inbox_accepted'})
   assert.equal(accept.length,1)
-  assert.deepEqual(accept[0][0],{requestId:id,sessionId:'fixture-native-a',mode:'queue',content:[{type:'text',text:body}]})
+  assert.deepEqual(accept[0][0],{requestId:id,sessionId:'fixture-native-a',mode:'steer',content:[{type:'text',text:body}]})
   assert.ok(accept[0][1] instanceof AbortSignal)
   const altered=body+'x'
   await assert.rejects(send({...args,text:altered,grant:approval('station_a',altered,id)}),/request_id_reused/)
 })
 test('uncertain admission is retained, never silently sent again',async()=>{
   let calls=0
-  const send=make(async()=>{calls++;throw Error('synthetic error after possible enqueue')})
+  const send=make(async()=>{calls++;throw Error('synthetic error after possible steer admission')})
   const id=randomUUID(), grant=approval('station_a',body,id)
   const args={session:'station_a',text:body,requestId:id,grant}
   assert.equal((await send(args)).state,'delivery_unconfirmed')

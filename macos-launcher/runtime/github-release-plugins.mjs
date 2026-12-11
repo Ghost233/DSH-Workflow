@@ -22,11 +22,11 @@ export async function readGitHubPluginCatalog(resources) {
   return entries
 }
 
-const tagPrefix = item => item.tagPrefix ?? item.package + '-v'
+const tagPrefix = item => item.tagPrefix ?? item.package.split('/').at(-1) + '-v'
 
 function releaseAsset(item, version, unversioned = false) {
   const tag = tagPrefix(item) + version
-  const name = item.package + (unversioned ? '' : '-' + version) + '.tgz'
+  const name = item.package.split('/').at(-1) + (unversioned ? '' : '-' + version) + '.tgz'
   const url = ['https://github.com', item.repository, 'releases/download', tag, name].join('/')
   return { name, url }
 }
@@ -61,9 +61,15 @@ export async function fetchGitHubPluginLatest(item, request = fetch) {
   if (!best) throw new Error('找不到该插件的稳定发布')
   const { name, url } = releaseAsset(item, best.version)
   const assets = Array.isArray(best.release.assets) ? best.release.assets.filter(asset => asset?.name === name) : []
-  if (assets?.length !== 1 || assets[0].browser_download_url !== url || assets[0].state !== 'uploaded'
+  const provided = assets[0]?.browser_download_url
+  // GitHub repositories are case-insensitive; tags and asset names are not.
+  const prefixLength = ('https://github.com/' + item.repository).length
+  const sameUrl = provided === url || (item.localBinding && typeof provided === 'string'
+    && provided.slice(0, prefixLength).toLowerCase() === url.slice(0, prefixLength).toLowerCase()
+    && provided.slice(prefixLength) === url.slice(prefixLength))
+  if (assets.length !== 1 || !sameUrl || assets[0].state !== 'uploaded'
     || !Number.isSafeInteger(assets[0].size) || assets[0].size <= 0) {
     throw new Error('最新发布缺少有效的插件安装包')
   }
-  return { version: best.version, url }
+  return { version: best.version, url, ...(item.localBinding ? { size: assets[0].size, digest: assets[0].digest } : {}) }
 }

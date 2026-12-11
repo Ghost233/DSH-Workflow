@@ -1,3 +1,4 @@
+import { canBindGithubPlugin, githubSources } from './github-plugin-bindings.mjs'
 import { readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -5,7 +6,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { readPluginConfiguration, readStartupChecklist } from './plugin-configuration.mjs'
 import { pluginDependencySpec, isProfilePlugin } from './delivery-manifest.mjs'
-import { fetchGitHubPluginLatest, isGitHubReleaseDependency, readGitHubPluginCatalog } from './github-release-plugins.mjs'
+import { fetchGitHubPluginLatest, isGitHubReleaseDependency } from './github-release-plugins.mjs'
 import { BOTS_PACKAGE, DEFAULT_ONLY_PLUGIN, botsDataRoot, botsHome, isBotsPackage } from './bots-profile.mjs'
 const packageName = value => typeof value === 'string' && /^(?:@[a-z0-9_][a-z0-9._-]*\/)?[a-z0-9_][a-z0-9._-]*$/i.test(value)
 export const exactVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value)
@@ -126,6 +127,7 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
     || existsSync(join(home, 'profiles/desktop/package.json')) ? 'desktop' : 'web'))
   const profileSource = 'DSH 当前配置'
   const profileManifest = await jsonFile(join(profile, 'package.json'))
+  const githubCatalog = configuration?.npmStartup === 'profile' ? await githubSources(resources, dataRoot) : []
   for (const [name, spec] of Object.entries(profileManifest?.dependencies ?? {})) {
     if (!packageName(name) || typeof spec !== 'string') continue
     let installed
@@ -138,8 +140,10 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
     }
     const current = installed?.version
     if (installed?.dsh?.bundle) installedBundles.add(name)
+    const source = githubCatalog.find(item => item.package === name)
+    const githubBindable = profile === join(home, 'profiles/desktop') && canBindGithubPlugin(configuration, name, installed, source && !source.localBinding)
     const local = /[:/#]|^git\+/.test(spec)
-    rows.push({ source: profileSource, name, current: current ?? null,
+    rows.push({ source: profileSource, name, githubBindable, current: current ?? null,
       latest: null, status: local ? 'local' : current ? 'installed' : 'unknown',
       supportedDsh: declaredDshVersions(installed),
       latestSupportedDsh: latestDeclaredDsh(installed),
@@ -162,7 +166,6 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
       note: bundled ? '随打包的 DSH 更新，不能单独升级' : 'profile Bundle；未在 dependencies 声明' })
   }
 
-  const githubCatalog = configuration?.npmStartup === 'profile' ? await readGitHubPluginCatalog(resources) : []
   const githubNames = new Set(githubCatalog.map(item => item.package))
   for (const name of required) {
     const actual = rows.find(row => row.source.startsWith(profileSource) && row.name === name)
@@ -271,7 +274,11 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
       if (!existing) rows.push(row)
       row.source = 'GitHub Release · ' + item.repository
       const tracked = installedBundles.has(item.package)
-        && isGitHubReleaseDependency(item, profileManifest?.dependencies?.[item.package], row.current)
+        && (item.localBinding ? row.githubBindable : isGitHubReleaseDependency(item, profileManifest?.dependencies?.[item.package], row.current))
+      if (item.localBinding && row.githubBindable) {
+        row.githubRepository = item.repository
+        row.githubTagPrefix = item.tagPrefix ?? null
+      }
       if (row.status !== 'error') {
         row.status = tracked ? 'installed' : row.current ? 'local' : 'unknown'
         row.note = tracked ? '使用 DSH profile 已安装的 GitHub Release Bundle'
@@ -280,6 +287,10 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
       try {
         const release = await fetchGitHubLatest(item)
         row.latest = release.version
+        if (item.localBinding && !/^sha256:[a-f\d]{64}$/.test(release.digest ?? '')) {
+          row.note = 'GitHub 安装包没有 SHA-256，不能更新'
+          return
+        }
         if (tracked && compareVersions(release.version, row.current) === 1) {
           row.updatable = true
           row.note = '可在 Station 更新到该插件最新的稳定发布'

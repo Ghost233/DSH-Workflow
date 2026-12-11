@@ -104,8 +104,11 @@ function adaptArchive(input, expectedHeaderHash) {
 export async function bundleStationDesktop({ archive, resources, staging, runtimeVersion }) {
   if (runtimeVersion !== pin.version) throw new Error('Official Desktop and DSH Host must use the same pinned version')
   const format = pin.format ?? 'zip'
-  const officialUrl = `https://download.deepseek.com/dsh-desk/bin/mac-arm64/deepseek-harness-${pin.version}-mac-arm64.${format}`
-  if (!['zip', 'dmg'].includes(format) || pin.url !== officialUrl
+  const officialBase = 'https://download.deepseek.com/dsh-desk/bin/mac-arm64'
+  const filename = `deepseek-harness-${pin.version}-mac-arm64.${format}`
+  const officialUrls = [`${officialBase}/${filename}`]
+  if (format === 'zip') officialUrls.push(`${officialBase}/develop/${filename}`)
+  if (!['zip', 'dmg'].includes(format) || !officialUrls.includes(pin.url)
     || (format === 'dmg' && pin.digestSource !== 'verified-official-download')) {
     throw new Error('Invalid official Desktop archive pin')
   }

@@ -664,8 +664,11 @@ class _LauncherPageState extends State<LauncherPage> {
                           ),
                         ),
                         DataCell(
-                          row.updatable
-                              ? TextButton(
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (row.updatable)
+                                TextButton(
                                   onPressed:
                                       model.updatingPlugins ||
                                           model.checkingPlugins
@@ -677,10 +680,26 @@ class _LauncherPageState extends State<LauncherPage> {
                                         ),
                                   child: const Text('更新'),
                                 )
-                              : Tooltip(
+                              else
+                                Tooltip(
                                   message: row.note ?? '',
                                   child: Text(_pluginState(row.status)),
                                 ),
+                              if (row.githubBindable)
+                                TextButton(
+                                  onPressed:
+                                      model.updatingPlugins ||
+                                          model.checkingPlugins
+                                      ? null
+                                      : () => _editGithubBinding(row),
+                                  child: Text(
+                                    row.githubRepository == null
+                                        ? '绑定 GitHub'
+                                        : '编辑 GitHub',
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                       ],
                     ),
@@ -692,6 +711,70 @@ class _LauncherPageState extends State<LauncherPage> {
       ),
     ],
   );
+
+  Future<void> _editGithubBinding(PluginRow row) async {
+    var repository = row.githubRepository ?? '';
+    var standardTag = row.githubTagPrefix == 'v';
+    final saved = await showDialog<(String, bool)>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text('GitHub 更新源：${row.name}'),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(
+                  initialValue: repository,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    labelText: 'GitHub owner/repo',
+                  ),
+                  onChanged: (value) =>
+                      setDialogState(() => repository = value),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('单插件仓库：使用 v版本 标签'),
+                  value: standardTag,
+                  onChanged: (value) =>
+                      setDialogState(() => standardTag = value ?? false),
+                ),
+                const Text(
+                  '默认使用 包名-v版本 标签。请上传 包名-版本.tgz 到公开稳定 Release。保存绑定不会安装插件或重启 DSH。',
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('取消'),
+            ),
+            if (row.githubRepository != null)
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(('', false)),
+                child: const Text('解除绑定'),
+              ),
+            FilledButton(
+              onPressed: repository.trim().isEmpty
+                  ? null
+                  : () =>
+                        Navigator.of(dialogContext)
+                            .pop((repository.trim(), standardTag)),
+              child: const Text('保存绑定'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (saved != null && mounted) {
+      await _act(
+        () => model.bindGithubPlugin(row.name, saved.$1, standardTag: saved.$2),
+      );
+    }
+  }
 
   Widget _profileTag(String profile) {
     final theme = Theme.of(context);

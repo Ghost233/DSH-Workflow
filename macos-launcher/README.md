@@ -56,7 +56,7 @@ bash "$with_flutter_xcode" node macos-launcher/build-candidate.mjs npm 0.2.2-rc.
 
 ### bots profile
 
-在 Station 总览的 `bots` 区使用「启动 bots」「打开 bots」和「停止 bots」。首次启动从 npm 安装已校验的 `@kadaliao/dsh-bots@0.24.2`。点击「打开 bots」会打开仅本机可访问的 DSH Web。打开侧栏 **Bots → 任务 → 打开会话** 可进入任务的原生会话，查看消息、处理审批或直接给任务发消息。
+在 Station 总览的 `bots` 区使用「启动 bots」「打开 bots」和「停止 bots」。首次启动从 npm 安装并校验 `@kadaliao/dsh-bots` 的最新版本，后续可在 Station「插件」页更新。点击「打开 bots」会打开仅本机可访问的 DSH Web。打开侧栏 **Bots → 任务 → 打开会话** 可进入任务的原生会话，查看消息、处理审批或直接给任务发消息。
 
 `bots` 使用单独的管理器、Host 进程、动态回环端口与 `~/Library/Application Support/DSH Workflow/bots/home`。会话、定时任务、Bot 数据和浏览器登录状态存放在该实例中。停止 bots 前检查它自己的工作状态，必要时弹出确认；日常 DSH 仍可继续运行。退出 Station 会回收两个实例的受管进程。
 
@@ -80,7 +80,9 @@ Station 通过启动覆盖配置设置 DSH 权限。开启“完整访问权限�
 
 在本机浏览器直接打开 `http://127.0.0.1:33080/` 时，Station 自动完成 DSH 认证，可直接使用页面、API 和 WebSocket。通过内网 IP 或其他地址访问时，需输入内网访问密码。网关校验 Host 和 Origin。局域网设置写入默认关闭，开启“允许局域网修改 DSH 设置”并重连 Web 后，已登录的内网客户端可修改模型和 API Key 等设置。修改密码会立即撤销旧的密码会话。监听所有 IPv4 网卡后，切换网络无需重绑代理，Host 校验和启动器展示的内网地址使用当前网卡 IP，不把 `0.0.0.0` 当作访问地址。
 
-打开 Station 的“插件”页，可查看当前安装版本和全局 npm 插件的 `latest` 版本。“检查插件版本”可刷新，“一键更新”更新所有有新版的 npm 插件，也可逐项更新。Station 通过 DSH 的包管理更新原 profile，并恢复原先运行的服务。有任务在运行时，Station 会先列出任务并请求确认。更新后可逐项查看结果。DSH 的“设置 → 插件”可查看实际加载状态。
+打开 Station 的“插件”页，可查看当前安装版本和全局 npm 插件的 `latest` 版本。“检查插件版本”可刷新，“一键更新”更新所有有新版的可更新插件，也可逐项更新。Station 通过 DSH 的包管理更新原 profile，并恢复原先运行的服务。有任务在运行时，Station 会先列出任务并请求确认。更新后可逐项查看结果。DSH 的“设置 → 插件”可查看实际加载状态。
+
+自有 Bundle 已安装在 DSH desktop profile 时，可在该行点击“绑定 GitHub”，填写 `owner/repo`。默认标签用 `<包名>-v<版本>`；单插件仓库可选择 `v<版本>`。在公开稳定 Release 上传唯一的 `<包名>-<版本>.tgz`（Scoped 包的标签及文件名使用包名末段），并保留 GitHub 计算的 SHA-256。保存绑定只改 Station 本机的更新来源；检查后可逐项更新，也会纳入原“一键更新”，不经过 DSH Market。仅在所选版本比实际安装版本新时更新，不更改已启用的 Bundle。可在同一行编辑或解除绑定；解除不会卸载或改回旧包。暂不支持私有仓库认证。
 
 启动器的更新检查只读取 Ghost233/DSH-Workflow 的正式 Release，并核对候选包含正确版本、架构和非空大小的配套 DMG。检查更新和打开发布页不自动下载、安装、锁定或停止服务；实际服务替换仍须显式执行并遵守任务确认。
 

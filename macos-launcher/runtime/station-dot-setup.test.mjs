@@ -5,7 +5,7 @@ import {mkdir,mkdtemp,readFile,realpath,rm,stat,symlink,writeFile} from 'node:fs
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {dotSetupPreview,guidedPairing,singleTunnelId} from './station-dot-setup.mjs'
-import {saveStationDotPairing} from './station-dot-pairing.mjs'
+import {readStationDotPairing,saveStationDotPairing} from './station-dot-pairing.mjs'
 
 const tunnelId='tunnel_'+'a'.repeat(32)
 const dummy='sk-fixture-local-only-credential'
@@ -56,6 +56,25 @@ test('guided setup imports only a recognized installed executable and enrolled s
   await saveStationDotPairing(f.dir,noDetails)
   assert.equal((await dotSetupPreview(f.dir,inventory,f.options)).sessions.some(x=>x.selected),false)
 
+})
+
+test('upgrading an existing pairing accepts but does not load or save the retired option',async t=>{
+  const f=await fixture(t)
+  const bytes=Buffer.alloc(1500,7)
+  const bin=join(f.brew,'Cellar/tunnel-client/2.0.0/bin/tunnel-client')
+  await writeFile(bin,bytes,{mode:0o755})
+  await symlink(bin,join(f.brew,'bin/tunnel-client'))
+  const prepared=await guidedPairing(f.dir,inventory,{
+    mode:'guided',tunnelId,sessionIds:[],runtimeKey:dummy,
+  },f.options)
+  await saveStationDotPairing(f.dir,prepared)
+  const file=join(f.dir,'station-dot-pairing.json')
+  const saved=JSON.parse(await readFile(file,'utf8'))
+  await writeFile(file,JSON.stringify({...saved,directPromptEnabled:true}))
+  assert.equal((await readStationDotPairing(f.dir)).observation.globalActiveList,true)
+  assert.equal(Object.hasOwn(await dotSetupPreview(f.dir,inventory,f.options),'directPromptEnabled'),false)
+  await saveStationDotPairing(f.dir,prepared)
+  assert.equal(Object.hasOwn(JSON.parse(await readFile(file,'utf8')),'directPromptEnabled'),false)
 })
 
 test('a PATH impostor or an out-of-cellar symlink is not trusted',async t=>{
