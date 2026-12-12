@@ -58,7 +58,7 @@ bash "$with_flutter_xcode" node macos-launcher/build-candidate.mjs npm 0.2.2-rc.
 
 在 Station 总览的 `bots` 区使用「启动 bots」「打开 bots」和「停止 bots」。首次启动从 npm 安装并校验 `@kadaliao/dsh-bots` 的最新版本，后续可在 Station「插件」页更新。点击「打开 bots」会打开仅本机可访问的 DSH Web。打开侧栏 **Bots → 任务 → 打开会话** 可进入任务的原生会话，查看消息、处理审批或直接给任务发消息。
 
-`bots` 使用单独的管理器、Host 进程、动态回环端口与 `~/Library/Application Support/DSH Workflow/bots/home`。会话、定时任务、Bot 数据和浏览器登录状态存放在该实例中。停止 bots 前检查它自己的工作状态，必要时弹出确认；日常 DSH 仍可继续运行。退出 Station 会回收两个实例的受管进程。
+`bots` 使用单独的管理器、Host 进程、动态回环端口与 `~/Library/Application Support/DSH Workflow/bots/home`。会话、定时任务、Bot 数据和浏览器登录状态存放在该实例中。在「管理 → 访问与权限」保存 bots 启动端口（默认 `33081`，范围 1–65535，保留主 Web 的 `33080`），下次启动或重启 bots 时生效。未设置内网密码时只监听本机，已设置时使用 Station 的内网密码和独立登录会话。启动后点击管理页的 bots 地址打开，也可刷新状态。停止或重启 bots 前检查它自己的工作状态，必要时弹出确认；日常 DSH 仍可继续运行。退出 Station 会回收两个实例的受管进程。
 
 公共模型和 MCP 配置、插件安装及启用状态在日常 profile 维护。bots 启动时读取同一份配置并引用同一套已安装插件文件，公共配置变更可通过单独重启 bots 生效。两个实例直接使用相同的 HomeRepo、子仓库、`~/.agents/AGENTS.md`、`~/.agents/skills` 和模型凭据。现有 Hub Bot 渠道继续由日常实例接收。
 
@@ -66,7 +66,7 @@ Station 的「插件」页在插件名称旁标明所属 profile。`default` 代
 
 启动器提供“打开桌面版”和“打开 Web”入口。首次使用 Web 需要设置访问密码。服务未运行或版本不兼容时会显示原因。每个工程在 DSH 内选择工作目录。关闭 Desktop 后，共享 Host 和 Web 入口继续运行。
 
-Web 只有一个端口 `33080`，监听 `0.0.0.0`。本机访问 `http://127.0.0.1:33080/`，局域网使用 Mac 当前的内网 IP 和同一个端口。没有有效登录 cookie 时显示密码页；密码正确后，代理在服务器内部通过服务端的私有 token 取得后端认证 cookie，并把它保存在当前 Web 会话中。浏览器只持有代理登录 cookie，登录后回到同一端口的 `/`，随后直接访问 DSH。HTTP 和 WebSocket 使用同一认证会话，不再经过导航页或跨端口跳转。
+主 Web 使用端口 `33080`，监听 `0.0.0.0`。本机访问 `http://127.0.0.1:33080/`，局域网使用 Mac 当前的内网 IP 和同一个端口。没有有效登录 cookie 时显示密码页；密码正确后，代理在服务器内部通过服务端的私有 token 取得后端认证 cookie，并把它保存在当前 Web 会话中。浏览器只持有代理登录 cookie，登录后回到同一端口的 `/`，随后直接访问 DSH。HTTP 和 WebSocket 使用同一认证会话，不再经过导航页或跨端口跳转。
 
 “停止 Web 服务”只关闭浏览器访问，DSH 业务继续运行。关闭 Station 窗口时保留 DSH 服务和 Web 入口。选择退出 Station 或按 Command-Q 时，先检查未完成工作，按需确认后统一停止日常 DSH 和 Web，并回收管理器及其受管后代进程。取消退出时保留服务；清理失败时保留 Station 窗口并显示原因。停止 DSH 服务后，保留的 Web 入口显示服务不可用。停止或重启服务前检查未完成工作和相关定时提醒；有工作或状态未知时先展示影响并确认，取消后原实例和工作继续运行。
 

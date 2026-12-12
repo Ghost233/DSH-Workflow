@@ -128,6 +128,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     fullAccess = environment.fullAccess;
     allowLanSettings = environment.allowLanSettings;
     hideWindowOnStart = environment.hideWindowOnStart;
+    botsPort = environment.botsPort;
     _password = environment.password;
     loginStatus = environment.loginStatus;
     initialized = true;
@@ -203,6 +204,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
               if (source == 'bots') {
                 if (changingBots) return;
                 final value = event['value'];
+                _readBotsPort(value is Map ? value : null);
                 _bots = value is Map
                     ? ServiceStatus.fromJson(objectValue(value['service']))
                     : ServiceStatus(
@@ -332,7 +334,14 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     );
     final output = child.stdout.transform(utf8.decoder).join();
     final diagnostics = child.stderr.transform(utf8.decoder).join();
-    child.stdin.writeln(jsonEncode({'type': type, ...fields}));
+    child.stdin.writeln(
+      jsonEncode({
+        'type': type,
+        ...fields,
+        if (bots && (type == 'start-service' || type == 'restart-service'))
+          'port': botsPort,
+      }),
+    );
     await child.stdin.close();
     final code = await child.exitCode;
     final text = await output;
@@ -346,6 +355,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     }
     final value = objectValue(reply['value']);
     if (bots) {
+      _readBotsPort(value);
       _bots = ServiceStatus.fromJson(objectValue(value['service']));
       if (!_closed) notifyListeners();
     } else {
@@ -584,48 +594,64 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     await _serviceCommand('start-service', bots: true);
   });
 
-  Future<void> openBots() => _withBotsControl(() async {
-    final value = await _serviceCommand('connect-web', bots: true);
-    final url = objectValue(value['connection'])['url'] as String;
-    if (!exiting && !_closed) await native.openUrl(url);
+  int botsPort = 33081;
+  int? activeBotsPort;
+  bool botsLan = false;
+
+  void _readBotsPort(Map? value) {
+    final service = value?['service'] as Map?;
+    activeBotsPort = service?['botsPort'] as int?;
+    botsLan = service?['botsLan'] == true;
+  }
+
+  Future<void> saveBotsPort(String text) async {
+    final port = int.tryParse(text.trim(), radix: 10);
+    if (port == null || port < 1 || port > 65535 || port == 33080) {
+      throw StateError('请输入 1–65535 的端口，33080 已留给主 Web');
+    }
+    await savePreferences(fullAccess, allowLanSettings, botsPort: port);
+  }
+
+  Future<void> refreshBots() => _withBotsControl(() async {
+    await _serviceCommand('status', bots: true);
   });
 
-  Future<void> stopBots(Future<bool> Function(ServiceStopInspection) confirm) =>
-      _withBotsControl(() async {
-        final value = await _serviceCommand(
-          'inspect-stop',
-          fields: {'action': 'stop'},
+  Future<void> stopBots(
+    Future<bool> Function(ServiceStopInspection) confirm, {
+    bool restart = false,
+  }) => _withBotsControl(() async {
+    final value = await _serviceCommand(
+      'inspect-stop',
+      fields: {'action': restart ? 'restart' : 'stop'},
+      bots: true,
+    );
+    final inspection = ServiceStopInspection(objectValue(value['stop']));
+    if (inspection.stopped) return;
+    final operationId = inspection.operationId;
+    if (operationId == null) throw StateError('bots 停止检查缺少操作标识');
+    var committed = false;
+    try {
+      final confirmed =
+          inspection.needsConfirmation && await confirm(inspection);
+      if (_closed || exiting || inspection.needsConfirmation && !confirmed) {
+        return;
+      }
+      await _serviceCommand(
+        restart ? 'restart-service' : 'stop-service',
+        fields: {'operationId': operationId, 'confirmed': confirmed},
+        bots: true,
+      );
+      committed = true;
+    } finally {
+      if (!committed && !_closed && !exiting) {
+        await _serviceCommand(
+          'cancel-stop',
+          fields: {'operationId': operationId},
           bots: true,
         );
-        final inspection = ServiceStopInspection(objectValue(value['stop']));
-        if (inspection.stopped) return;
-        final operationId = inspection.operationId;
-        if (operationId == null) throw StateError('bots 停止检查缺少操作标识');
-        var committed = false;
-        try {
-          final confirmed =
-              inspection.needsConfirmation && await confirm(inspection);
-          if (_closed ||
-              exiting ||
-              inspection.needsConfirmation && !confirmed) {
-            return;
-          }
-          await _serviceCommand(
-            'stop-service',
-            fields: {'operationId': operationId, 'confirmed': confirmed},
-            bots: true,
-          );
-          committed = true;
-        } finally {
-          if (!committed && !_closed && !exiting) {
-            await _serviceCommand(
-              'cancel-stop',
-              fields: {'operationId': operationId},
-              bots: true,
-            );
-          }
-        }
-      });
+      }
+    }
+  });
 
   Future<void> _withBotsControl(Future<void> Function() action) async {
     if (_closed || exiting || changingBots) return;
@@ -893,9 +919,17 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     bool access,
     bool lan, {
     bool? hideWindowOnStart,
+    int? botsPort,
   }) async {
     final hide = hideWindowOnStart ?? this.hideWindowOnStart;
-    await native.savePreferences(access, lan, hideWindowOnStart: hide);
+    final port = botsPort ?? this.botsPort;
+    await native.savePreferences(
+      access,
+      lan,
+      hideWindowOnStart: hide,
+      botsPort: port,
+    );
+    this.botsPort = port;
     fullAccess = access;
     allowLanSettings = lan;
     this.hideWindowOnStart = hide;
@@ -908,7 +942,11 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     }
     await native.savePassword(value);
     _password = value;
-    if (isActive) await _webCommand('set-password');
+    await Future.wait([
+      if (isActive) _webCommand('set-password'),
+      if (activeBotsPort != null)
+        _serviceCommand('set-bots-password', bots: true),
+    ]);
     notifyListeners();
   }
 

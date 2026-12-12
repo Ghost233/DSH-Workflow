@@ -276,6 +276,7 @@ class AppDelegate: FlutterAppDelegate {
             "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知",
             "fullAccess": preferences["fullAccess"] as? Bool ?? true,
             "allowLanSettings": preferences["allowLanSettings"] as? Bool ?? false,
+            "botsPort": preferences["botsPort"] as? Int ?? 33081,
             "hideWindowOnStart": preferences["hideWindowOnStart"] as? Bool ?? false,
             "password": self.loadPassword() as Any, "loginStatus": self.loginStatus(),
           ])
@@ -345,8 +346,9 @@ class AppDelegate: FlutterAppDelegate {
         case "savePreferences":
           guard let values = call.arguments as? [String: Any], let access = values["fullAccess"] as? Bool,
                 let lan = values["allowLanSettings"] as? Bool,
+                let port = values["botsPort"] as? Int, (1...65535).contains(port), port != 33080,
                 let hide = values["hideWindowOnStart"] as? Bool else { throw self.failure("无效设置") }
-          try self.savePreferences(["fullAccess": access, "allowLanSettings": lan, "hideWindowOnStart": hide])
+          try self.savePreferences(["fullAccess": access, "allowLanSettings": lan, "hideWindowOnStart": hide, "botsPort": port])
           result(nil)
         case "savePassword":
           guard let password = call.arguments as? String, !password.isEmpty, password.utf8.count <= 1024 else {
@@ -398,6 +400,7 @@ class AppDelegate: FlutterAppDelegate {
     let defaults = UserDefaults.standard
     return ["fullAccess": defaults.object(forKey: "fullAccess") ?? true,
             "allowLanSettings": defaults.object(forKey: "allowLanSettings") ?? false,
+            "botsPort": defaults.object(forKey: "botsPort") ?? 33081,
             "hideWindowOnStart": defaults.object(forKey: "hideWindowOnStart") ?? false]
   }
   private func savePreferences(_ values: [String: Any]) throws {

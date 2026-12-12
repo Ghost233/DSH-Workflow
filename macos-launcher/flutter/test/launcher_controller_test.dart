@@ -19,6 +19,7 @@ class FixtureNative extends NativeBridge {
     bool fullAccess,
     bool allowLanSettings, {
     required bool hideWindowOnStart,
+    required int botsPort,
   }) async {
     if (failPreferences) throw StateError('Preference storage refused');
     savedHideWindowOnStart = hideWindowOnStart;

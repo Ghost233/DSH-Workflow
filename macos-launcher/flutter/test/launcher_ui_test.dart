@@ -9,6 +9,7 @@ class UiNative extends NativeBridge {
   UiNative({this.loginStatus = 'disabled'});
   String loginStatus;
   String? openedUrl;
+  int? savedPort;
   @override
   Future<void> openUrl(String url) async => openedUrl = url;
   bool hideWindowOnStart = false;
@@ -19,13 +20,16 @@ class UiNative extends NativeBridge {
     bool fullAccess,
     bool allowLanSettings, {
     required bool hideWindowOnStart,
+    required int botsPort,
   }) async {
     this.hideWindowOnStart = hideWindowOnStart;
+    savedPort = botsPort;
   }
 
   @override
   Future<LauncherEnvironment> load() async => LauncherEnvironment({
     'resources': '/fixture',
+    'botsPort': savedPort,
     'dataRoot': '/fixture',
     'home': '/fixture',
     'appVersion': '0.2.3',
@@ -135,6 +139,24 @@ void main() {
     expect(result, isNull);
   });
 
+  test(
+    'bots port persists independently and rejects invalid or reserved ports',
+    () async {
+      final native = UiNative();
+      final model = LauncherController(native);
+      await model.initialize();
+      expect(model.botsPort, 33081);
+      await model.saveBotsPort('33101');
+      await model.savePreferences(false, true);
+      for (final text in ['', '0', '65536', '33080', '1.5']) {
+        await expectLater(model.saveBotsPort(text), throwsStateError);
+      }
+      expect((await native.load()).botsPort, 33101);
+      await model.close();
+      model.dispose();
+    },
+  );
+
   testWidgets('management exposes Web without Desktop controls', (
     tester,
   ) async {
@@ -156,7 +178,9 @@ void main() {
           .onPressed,
       isNotNull,
     );
-    for (final label in ['打开 bots', '停止 bots']) {
+    expect(find.text('刷新 bots 状态'), findsOneWidget);
+    expect(find.textContaining('启动端口 33081'), findsOneWidget);
+    for (final label in ['重启 bots', '停止 bots']) {
       expect(
         tester
             .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, label))
@@ -184,6 +208,19 @@ void main() {
     await tester.tap(openWeb);
     await tester.pumpAndSettle();
     expect(native.openedUrl, 'http://127.0.0.1:33080/');
+    final save = find.text('保存端口');
+    await tester.scrollUntilVisible(
+      save,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'bots 启动端口'),
+      '33123',
+    );
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(native.savedPort, 33123);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await model.close();

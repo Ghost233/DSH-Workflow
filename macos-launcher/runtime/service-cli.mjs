@@ -22,9 +22,11 @@ async function ensureServiceManager({ dataRoot, resources, home, requestType, bo
     await privateDirectory(serviceDirectory(dataRoot))
     const log = await open(join(serviceDirectory(dataRoot), 'manager.log'), 'a', 0o600)
     try {
+      const env = { ...process.env }
+      delete env.DSH_LAUNCH_PASSWORD
       const child = spawn(process.execPath, [fileURLToPath(new URL('./service-manager.mjs', import.meta.url)),
         dataRoot, resources, home, ...(bots ? ['--bots'] : [])], {
-        stdio: ['ignore', log.fd, log.fd], cwd: resources,
+        stdio: ['ignore', log.fd, log.fd], cwd: resources, env,
       })
       await new Promise((accept, reject) => { child.once('spawn', accept); child.once('error', reject) })
       child.unref()
@@ -49,7 +51,11 @@ if (import.meta.main) {
     let body = ''
     for await (const chunk of process.stdin) { body += chunk; if (body.length > 16 * 1024) throw new Error('Control request too large') }
     const request = JSON.parse(body)
-    if (bots && !['start-service', 'status', 'logs', 'connect-web', 'inspect-stop', 'cancel-stop', 'stop-service', 'update-plugins'].includes(request.type)) {
+    if (bots && ['start-service', 'restart-service', 'set-bots-password'].includes(request.type)) {
+      request.botsWeb = { port: request.port ?? 33081, password: process.env.DSH_LAUNCH_PASSWORD,
+        allowLanSettings: process.env.DSH_ALLOW_LAN_SETTINGS === '1' }
+    }
+    if (bots && !['start-service', 'restart-service', 'set-bots-password', 'status', 'logs', 'connect-web', 'inspect-stop', 'cancel-stop', 'stop-service', 'update-plugins'].includes(request.type)) {
       throw new Error('bots profile 不支持此管理操作。')
     }
     if (bots && ['start-service', 'update-plugins'].includes(request.type)) await privateDirectory(dataRoot)
@@ -74,6 +80,7 @@ if (import.meta.main) {
     }
     let value
     const timeout = request.type === 'update-plugins' ? 0
+      : bots && request.type === 'restart-service' ? 90_000
       : bots && request.type === 'start-service' ? 60_000
       : request.type === 'restart-service' ? 55_000
       : ['restart-dot-tunnel', 'configure-dot-tunnel', 'dot-setup-preview'].includes(request.type) ? 15_000 : undefined

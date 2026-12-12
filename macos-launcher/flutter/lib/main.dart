@@ -140,6 +140,7 @@ class LauncherPage extends StatefulWidget {
 class _LauncherPageState extends State<LauncherPage> {
   int _page = 0;
   final _password = TextEditingController();
+  late final _botsPort = TextEditingController(text: model.botsPort.toString());
   late final AppLifecycleListener _lifecycle;
   LauncherController get model => widget.controller;
   @override
@@ -198,6 +199,7 @@ class _LauncherPageState extends State<LauncherPage> {
       model.confirmServiceStop = null;
     }
     _password.dispose();
+    _botsPort.dispose();
     super.dispose();
   }
 
@@ -457,6 +459,20 @@ class _LauncherPageState extends State<LauncherPage> {
         if (model.botsSnapshot.message case final message?
             when message.isNotEmpty)
           SelectableText(message),
+        if (model.activeBotsPort case final port?) ...[
+          TextButton(
+            onPressed: model.botsSnapshot.ready == true && !model.changingBots
+                ? () => unawaited(
+                    _act(() => model.native.openUrl('http://127.0.0.1:$port/')),
+                  )
+                : null,
+            child: Text('打开 bots · http://127.0.0.1:$port/'),
+          ),
+          if (!model.botsLan) const Text('仅本机访问。设置内网密码并重启 bots 后可从内网访问。'),
+        ],
+        Text(
+          '启动端口 ${model.botsPort} · 在「访问与权限」修改${model.activeBotsPort != null && model.activeBotsPort != model.botsPort ? '，重启 bots 后生效' : ''}',
+        ),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -467,25 +483,27 @@ class _LauncherPageState extends State<LauncherPage> {
               enabled:
                   !model.changingBots &&
                   !model.exiting &&
-                  model.botsSnapshot.state != ServiceState.running,
+                  ![
+                    ServiceState.running,
+                    ServiceState.starting,
+                  ].contains(model.botsSnapshot.state),
             ),
-            _button(
-              '打开 bots',
-              model.openBots,
-              enabled:
-                  !model.changingBots &&
-                  !model.exiting &&
-                  model.botsSnapshot.ready == true,
-            ),
-            _button(
-              '停止 bots',
-              () => model.stopBots(
-                (inspection) => _confirmServiceStop(inspection, bots: true),
+            for (final restart in [false, true])
+              _button(
+                restart ? '重启 bots' : '停止 bots',
+                () => model.stopBots(
+                  (inspection) => _confirmServiceStop(inspection, bots: true),
+                  restart: restart,
+                ),
+                enabled:
+                    !model.changingBots &&
+                    !model.exiting &&
+                    model.botsSnapshot.state == ServiceState.running,
               ),
-              enabled:
-                  !model.changingBots &&
-                  !model.exiting &&
-                  model.botsSnapshot.state == ServiceState.running,
+            _button(
+              '刷新 bots 状态',
+              model.refreshBots,
+              enabled: !model.changingBots && !model.exiting,
             ),
           ],
         ),
@@ -513,7 +531,7 @@ class _LauncherPageState extends State<LauncherPage> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('允许局域网修改 DSH 设置'),
-          subtitle: const Text('已认证客户端可修改模型 API Key 等设置；重连 Web 后生效。'),
+          subtitle: const Text('已认证客户端可修改模型 API Key 等设置；重连 Web 或重启 bots 后生效。'),
           value: model.allowLanSettings,
           onChanged: (value) => unawaited(
             _act(() => model.savePreferences(model.fullAccess, value)),
@@ -538,7 +556,30 @@ class _LauncherPageState extends State<LauncherPage> {
             }),
           ],
         ),
-        const Text('监听所有 IPv4 网卡，端口 33080。密码存储位置沿用现有应用。'),
+        const Text('主 Web 监听所有 IPv4 网卡，端口 33080。'),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _botsPort,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'bots 启动端口',
+                  helperText: '默认 33081，保存后下次启动 bots 生效',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            _button('保存端口', () async {
+              await model.saveBotsPort(_botsPort.text);
+              if (!mounted) return;
+              _botsPort.text = model.botsPort.toString();
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(const SnackBar(content: Text('bots 端口已保存')));
+            }),
+          ],
+        ),
         if (model.webUrl != null) SelectableText('本机入口：${model.webUrl}'),
         for (final url in model.lanUrls) SelectableText('内网入口：$url'),
       ]),

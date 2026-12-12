@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'
-import { isPrivateIPv4, localAddresses, startLanGateway } from './lan-gateway.mjs'
+import { isPrivateIPv4, localAddresses, startBotsGateway, startLanGateway } from './lan-gateway.mjs'
 
 const privateLanHost = () => [...localAddresses()].find(address =>
   address !== '127.0.0.1' && address !== 'localhost' && isPrivateIPv4(address))
@@ -266,4 +266,33 @@ test('disabled LAN settings refuses authenticated writes while preserving loopba
     'enabled authenticated LAN settings are forwarded')
   assert.equal(await change(allowed.lanUrls[0], await login(allowed.lanUrls[0]), 'api/station-codex-auth/start'), 403,
     'Codex authorization remains local even when LAN settings are enabled')
+})
+
+test('bots binds the selected port, protects admission and releases it on close', async t => {
+  const upstream = await server((req, res) => {
+    if (req.url === '/?token=fixture') res.setHeader('set-cookie', 'auth=bots; Path=/')
+    res.end(req.headers.cookie ?? '')
+  })
+  t.after(upstream.close)
+  const admission = { url: `http://127.0.0.1:${upstream.port}/?token=fixture`, locked: false }
+  for (const port of [0, -1, 65536, 33080]) await assert.rejects(startBotsGateway({ port }, admission), /端口/)
+  const busy = await server(() => {})
+  const port = busy.port
+  await assert.rejects(startBotsGateway({ port }, admission), { code: 'EADDRINUSE' })
+  await busy.close()
+  const gate = await startBotsGateway({ port }, admission)
+  try {
+    assert.equal(gate.port, port)
+    assert.deepEqual(gate.lanUrls, [])
+    const response = await fetch(gate.localUrl, { headers: { connection: 'close' } })
+    assert.equal(await response.text(), 'auth=bots')
+    admission.locked = true
+    assert.equal((await fetch(gate.localUrl, { headers: { connection: 'close' } })).status, 503)
+  } finally { await gate.close() }
+  admission.locked = false
+  const next = await startBotsGateway({ port, password: 'fixture' }, admission)
+  t.after(next.close)
+  const login = await fetch(next.localUrl + 'login', { method: 'POST', redirect: 'manual', body: new URLSearchParams({ password: 'fixture' }) })
+  assert.equal(login.status, 303)
+  assert.match(login.headers.get('set-cookie'), /^dsh-workflow-bots-gate=/)
 })

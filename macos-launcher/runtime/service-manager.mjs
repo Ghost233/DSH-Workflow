@@ -14,6 +14,7 @@ import { dshReadiness } from '../../scripts/dsh-readiness.mjs'
 import { SERVICE_PROTOCOL, SERVICE_MANAGER_GENERATION, serviceDirectory, serviceSocket, redact } from './service-control.mjs'
 import { listenManagerControl } from './manager-control.mjs'
 import { attachManagerWebSocket } from './manager-websocket.mjs'
+import { startBotsGateway } from './lan-gateway.mjs'
 import { createServiceAdmission } from './service-admission.mjs'
 import { serviceNotification } from './service-notification.mjs'
 import { startupPluginResults } from './startup-plugins.mjs'
@@ -54,6 +55,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
   const directory = serviceDirectory(dataRoot), socketPath = serviceSocket(dataRoot)
   const server = createServer()
   let child, receipt, injections, admission, starting, stopping, normalStop, stopOperation, failure = '', state = 'stopped', closing = false
+  let botsGateway, botsWeb
   let controlId = 0, statusRevision = 0
   const dotTunnelPreference = join(dataRoot, 'global/.dsh-workflow/desktop/station-dot-tunnel-preference.json')
   let dotTunnel = { enabled:false, state:'off', connected:null }
@@ -78,6 +80,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
     const paused = state === 'running' && stopOperation?.owned === child && admission?.locked
     return { protocol: SERVICE_PROTOCOL, managerGeneration: SERVICE_MANAGER_GENERATION, revision: ++statusRevision, service: {
       state, ready: state === 'running' && lastHealth.ready && !paused,
+      ...(botsGateway ? { botsPort: botsGateway.port, botsLan: Boolean(botsWeb.password) } : {}),
       instanceId: receipt?.lease ?? null, pid: child?.pid ?? null,
       runtimeVersion: receipt?.runtimeVersion ?? null,
       message: paused ? '正在等待停止或重启确认，暂缓接收新工作。'
@@ -245,7 +248,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
     updates.publish()
     return { identityVerified, value: publicSnapshot() }
   }
-  const start = async (permissionMode = 'workspace-write') => {
+  const start = async (permissionMode = 'workspace-write', web = botsWeb) => {
     if (!['read-only', 'workspace-write', 'danger-full-access'].includes(permissionMode)) throw new Error('Invalid DSH permission mode')
     if (starting) return starting
     if (stopping) throw new Error('DSH 服务正在停止')
@@ -307,6 +310,8 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
           const observed = child === owned
           if (child === owned) { child = undefined; state = expected ? 'stopped' : 'failed' }
           updates.publish()
+          const previousGateway = botsGateway; botsGateway = undefined
+          void previousGateway?.close().catch(error => log(redact(error.message)))
           const previousAdmission = admission; admission = undefined
           void previousAdmission?.close().catch(error => log(redact(error.message)))
           failure = expected ? '' : `DSH 服务已退出（${signal || code}）。请检查日志后手动启动。`
@@ -350,10 +355,16 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
           const ws = gatewayRequire('ws')
           // Cookies are scoped by hostname, not port. Keep the two login sessions independent.
           const gate = await createServiceAdmission({ url: actual.url, WebSocket: ws, WebSocketServer: ws.WebSocketServer,
-            ...(sharedHome ? { hostname: 'localhost' } : {}),
+            ...(sharedHome && !web ? { hostname: 'localhost' } : {}),
           })
           if (child !== owned) { await gate.close(); throw new Error('DSH Host exited during connection preparation') }
           admission = gate
+          if (sharedHome && web) {
+            const gateway = await startBotsGateway(web, gate)
+            if (child !== owned) { await gateway.close(); throw new Error('bots 服务已退出') }
+            botsWeb = web
+            botsGateway = gateway
+          }
           receipt = actual; injections = message.injections; state = 'running'
           currentPermissionMode = permissionMode
           log(`DSH 服务已就绪，实例 ${actual.lease}，Host PID ${owned.pid}。`)
@@ -383,7 +394,13 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
       throw new Error('DSH 插件正在更新，请等待更新结束。')
     }
     let stopInspection, pluginUpdates, dotSetup
-    if (input.type === 'start-service') await start(input.permissionMode)
+    if (input.type === 'start-service') await start(input.permissionMode, input.botsWeb)
+    else if (sharedHome && input.type === 'set-bots-password') {
+      const password = input.botsWeb?.password
+      if (!password) throw new Error('内网密码不能为空')
+      botsGateway?.setPassword(password)
+      if (botsWeb?.password) botsWeb.password = password
+    }
     else if (input.type === 'set-dot-tunnel') {
       if (typeof input.enabled !== 'boolean') throw new Error('Station 隧道开关参数无效')
       if (starting || stopping || preparingStop) throw new Error('DSH 服务正在切换，请完成后再操作隧道。')
@@ -493,7 +510,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
     }
     else if (['stop-service', 'restart-service'].includes(input.type)) {
       await stop(input)
-      if (input.type === 'restart-service') await start(input.permissionMode)
+      if (input.type === 'restart-service') await start(input.permissionMode, input.botsWeb)
     }
     else if (!['status', 'logs', 'connect-web', 'connect-desktop', 'desktop-session', 'desktop-drag'].includes(input.type)) {
       throw new Error('Unsupported DSH service command')
