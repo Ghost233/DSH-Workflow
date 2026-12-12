@@ -21,7 +21,21 @@ Actions 不运行 CI、单元、集成、smoke、运行时验收或独立类型�
 
 ## 身份与执行边界
 
-本地认证命令使用 Ghost233：每次认证 gh 命令前先执行 `gh auth switch --hostname github.com --user Ghost233`，再执行 `gh api --hostname github.com user --jq .login`，有效身份必须是 Ghost233。设置 GH_TOKEN 或 GITHUB_TOKEN 时仍核验实际身份。Git 远端操作使用已核验的 gh credential helper，并单独确认实际 Git 凭据属于 Ghost233；origin 必须是本仓库 HTTPS 地址。业务命令显式指定 Ghost233/DSH-Workflow。
+在 DSH-Workflow 仓库目录执行，沿用 Station 注入的 `GH_CONFIG_DIR`。先在普通沙箱运行 `gh api --hostname github.com user --jq .login`。
+
+- 返回 `Ghost233` 时直接执行任务。同一仓库、同一认证环境下的连续查询复用核验结果，切换环境或执行发布写操作前重新核验。
+- 仅当查询成功且明确返回其他账号时，先检查 `GH_TOKEN`、`GITHUB_TOKEN` 是否覆盖身份（只检查是否设置）。有覆盖时停止并报告冲突。无覆盖时才在该仓库的独立 `GH_CONFIG_DIR` 下执行一次 `gh auth switch --hostname github.com --user Ghost233`，再核验。缺少独立配置目录或仍不匹配时停止，避免切换全局账号。
+- 请求超时、TLS 错误或服务端临时故障时，在原权限下有限重试同一查询。身份未知时停止后续操作，不切号。
+
+### 只读命令白名单
+
+以下查询在普通沙箱直接执行，不预先申请提权，不拼接切号或写操作。仅在实际遇到沙箱拒绝时，针对被拒绝的操作按需申请权限。
+
+- 身份核验使用上面的 `gh api` 命令。
+- Actions 使用 `gh run list`、`gh run view`、`gh run watch`，Release 使用 `gh release list`、`gh release view`。显式指定 `-R Ghost233/DSH-Workflow`。
+- REST 查询仅限 `gh api` 对 `repos/Ghost233/DSH-Workflow/actions/runs`、`actions/jobs`、`releases` 及其子路径的 GET 请求。禁止附带请求体或使用会隐式改为 POST 的参数。
+
+账号切换、推送、取消或重跑任务、编辑和公开 Release 均不在只读白名单内，按已有授权范围执行。Git 远端操作使用已核验的 gh credential helper，单独确认实际 Git 凭据属于 Ghost233，origin 必须是本仓库 HTTPS 地址。
 
 Actions 使用本仓库内置 `GITHUB_TOKEN` 和 `contents: write` 权限上传，不切换本机 gh 账号，不注入个人凭据。工作流只接受发布 tag，核对仓库、ARM64、checkout 提交和版本，再构建该提交。
 
