@@ -38,13 +38,6 @@
       "startup": true
     },
     {
-      "package": "dsh-skill-mcp-panel",
-      "version": "2.3.12",
-      "entryId": "skill-mcp-panel",
-      "repository": "https://github.com/Fishquito7/dsh-skill-mcp-panel",
-      "startup": true
-    },
-    {
       "package": "dsh-streamfold",
       "version": "0.7.14",
       "entryId": "dsh-streamfold",

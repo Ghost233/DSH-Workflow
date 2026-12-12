@@ -51,15 +51,15 @@ test('startup outcomes report the installed profile version, disabled, failed an
   const f = await fixture(t, [row('dsh-context', versions['dsh-context']),
     row('dsh-cost-meter', versions['dsh-cost-meter'], { enabled: false, fiberPhase: null }),
     row('@nagi-ovo/dsh-visualize', versions['@nagi-ovo/dsh-visualize'], { fiberPhase: 'failed' }),
-    row('dsh-skill-mcp-panel', '2.3.11')])
+    row('dsh-streamfold', '0.7.13')])
   const results = await startupPluginResults(f)
-  assert.deepEqual(results.filter(row => row.state === 'loaded').map(row => row.package), ['dsh-context', 'dsh-skill-mcp-panel'])
+  assert.deepEqual(results.filter(row => row.state === 'loaded').map(row => row.package), ['dsh-context', 'dsh-streamfold'])
   assert.match(resultFor(results, 'dsh-cost-meter').reason, /停用/)
   assert.match(resultFor(results, '@nagi-ovo/dsh-visualize').reason, /失败/)
-  const panel = resultFor(results, 'dsh-skill-mcp-panel')
-  assert.equal(panel.versionSource, 'dsh-profile')
-  assert.equal(panel.version, '2.3.11')
-  assert.equal(panel.installedVersion, '2.3.11')
+  const streamfold = resultFor(results, 'dsh-streamfold')
+  assert.equal(streamfold.versionSource, 'dsh-profile')
+  assert.equal(streamfold.version, '0.7.13')
+  assert.equal(streamfold.installedVersion, '0.7.13')
   assert.match(resultFor(results, 'dsh-better-sidebar').reason, /未装配/)
 })
 

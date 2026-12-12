@@ -24,7 +24,6 @@
 | `@nagi-ovo/dsh-visualize` | 0.1.9 | 可视化插件 |
 | `dsh-better-sidebar` | 0.32.1 | 侧边栏插件 |
 | `ghost-agent-sentinel` | 由 DSH profile 决定 | 通过 GitHub Release 资产安装的代理状态插件，Station 可更新已登记来源的安装包 |
-| `dsh-skill-mcp-panel` | 2.3.12 | 技能与 MCP 面板 |
 | `dsh-streamfold` | 0.7.14 | 流式内容折叠插件 |
 | `@michengai/dsh-archive-manager` | 1.3.5 | 会话归档管理插件 |
 | `dsh-mermaid` | 0.4.5 | Mermaid 插件 |
