@@ -1,7 +1,7 @@
 {
-  "version": "0.3.0-alpha.1",
+  "version": "0.3.0-rc.1",
   "package": "@deepseek-ai/dsh",
   "source": "npm",
   "registry": "https://registry.npmjs.org/",
-  "integrity": "sha512-qP2c/OmG7lcDSorLEEegSpOmoHqdGMRdhjAV72BeW32e8u5hI2dHiO2Hy6L2SahTsvVT4QK6x9vmWruiUmj97g=="
+  "integrity": "sha512-phmaf91dmom0fQ7aHhLz37fV8jl6NAbpZYCUd3/g8AJ6ifwRvly5bWRr9nzgoAFPJ/n0SGiGgJG9ksaSLmWPKA=="
 }
