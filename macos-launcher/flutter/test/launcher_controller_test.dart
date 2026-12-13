@@ -5,6 +5,9 @@ import 'dart:io';
 import 'package:dsh_workflow_launcher/launcher_controller.dart';
 import 'package:dsh_workflow_launcher/native_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../tool/fixture_processes.dart';
+
 import 'package:maclauncher_sdk/maclauncher_sdk.dart';
 
 class FixtureNative extends NativeBridge {
@@ -66,23 +69,7 @@ Future<int?> ownedWebPid(Directory root) async {
   expect((await record.stat()).mode & 0x3f, 0);
   final value = jsonDecode(await record.readAsString()) as Map;
   final pid = value['pid'] as int;
-  final identity = await Process.run('/bin/ps', [
-    '-p',
-    '$pid',
-    '-o',
-    'uid=,command=',
-  ]);
-  final uid = (await Process.run('/usr/bin/id', [
-    '-u',
-  ])).stdout.toString().trim();
-  final command = identity.stdout.toString().trim();
-  expect(identity.exitCode, 0);
-  expect(
-    command.startsWith('$uid ') &&
-        command.contains(root.path) &&
-        command.contains('global-supervisor.mjs'),
-    isTrue,
-  );
+  expect((await fixtureProcesses(root, 'web')).pid, pid);
   return pid;
 }
 

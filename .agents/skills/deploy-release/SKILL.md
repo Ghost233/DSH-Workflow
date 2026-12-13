@@ -13,9 +13,17 @@ disable-model-invocation: true
 1. 确认仓库为 Ghost233/DSH-Workflow，且用户已明确要求正式发布。编辑技能、脚本或 workflow 只完成编辑与本地验证，不据此发布。
 2. 由人按下方规则确定版本，同步启动器 package.json、package-lock.json 和 Flutter pubspec.yaml。审查变更并提交到 main，保留用户未提交文件；核对本地 main、origin/main 和实际远端 main 指向同一完整提交，只允许 fast-forward 同步。
 3. 运行 `scripts/release.sh --dry-run`，展示版本、tag 与完整提交。通过后在已有发布授权内运行 `scripts/release.sh` 推送 tag；它不自动 bump、提交或推送 main。
-4. 按 tag 和完整提交定位 `macos-app.yml`，立即与本地检查、候选 App 编译、包预检及“插件随包交付”验收并行执行。记录两侧命令、提交、真实退出码及证据；本地验证必须覆盖该 tag 的源码，测试期间源码变化须重新验证。
-5. Actions 调用 `scripts/build-local-release.sh` 生成 DMG、manifest.json 和 SHA256SUMS，再调用 `scripts/publish-release.sh` 创建 Release 草稿。本地失败且该次 run 仍在运行时，执行 `gh run cancel <run-id> -R Ghost233/DSH-Workflow`，并等待远端结束；Actions 失败时停止本次本地验收进程并等待退出。先确认远端实际状态，保留失败证据和已有草稿，修复后按失败恢复规则重新发布。取消不能撤回已经完成的发布，失败时不得公开草稿。
-6. 两侧均通过后，按“完成验证”核对草稿资产和来源，确认 tag、提交及本地分支同步，再以 Ghost233 执行 `gh release edit <tag> -R Ghost233/DSH-Workflow --draft=false` 公开草稿。重新核对非草稿 Release 和资产；通过后报告版本、发布提交、Release 与 Actions 链接。
+4. 按 tag 和完整提交定位 `macos-app.yml`，按下方“按变更验收”复核证据，只补缺失的相关检查。记录命令、提交、运行环境、结果与未覆盖范围。
+5. Actions 构建并校验发布资产，上传草稿。必需检查失败时保留证据与草稿，按失败恢复处理。先区分构建错误、测试环境受限和产品缺陷。不要把权限拒绝记作通过，也不要因无关检查受阻重跑全部流程。
+6. 用户要求转正时，核对发布 tag、Actions 源提交、草稿资产及相关验收。通过后以 Ghost233 执行 `gh release edit <tag> -R Ghost233/DSH-Workflow --draft=false`，回读正式状态和资产。若仅要求打包则保留草稿。
+
+## 按变更验收
+
+- 以最近正式版至目标 tag 的差异确定范围。复用相同源码、依赖、工具链和测试条件下已有的有效结果。复用时注明来源。后续提交的结果不能替代原 tag 的验收。
+- 改动网关、认证、端口或启停时，检查修改的界面和实际服务链路，包括端口冲突、认证隔离、重启及停止释放。涉及进程管理时检查受管子进程退出和无关进程存活。仅当改动涉及终端、插件交付或其公共依赖时补相应用例。
+- 仅改文档或发版工具时检查对应文档、脚本和模拟发布流程。运行时大版本升级或公共架构变动影响多个模块时，说明扩大范围的依据，按仓库规则获得授权后运行完整回归。
+- 转正默认复核 Actions 的签名、打包及哈希记录，不重复本地制作 DMG。需要本机 Apple 构建时，先从 Home Repo 定位 `scripts/with-flutter-xcode.sh`，在普通工作区权限下按[构建说明](../../../macos-launcher/README.md#本机-swiftpm-沙箱兼容)包住原命令。缺少入口时先核对工程位置。
+- 进程验收优先使用子进程句柄、服务记录和目标端口，只核对本次实例的进程。遇到沙箱拒绝时先检查入口、依赖和必要性，避免全机扫描或为无关步骤申请完整权限。
 
 Actions 不运行 CI、单元、集成、smoke、运行时验收或独立类型检查任务，也不启动 Host。构建脚本按锁文件装配官方 npm Web 运行时，并验证和装配同版本的官方 ARM64 Desktop。Desktop 和 Web 共用 Station 管理的 Host。仓库保留发布工作流，普通 push 和 PR 不触发测试。
 
@@ -69,7 +77,7 @@ git ls-remote origin 'refs/tags/macos-vX.Y.Z^{}' refs/heads/main
 - 远端含该版本 ARM64 DMG、manifest.json 和 SHA256SUMS，大小均大于零。
 - Actions 日志中的 manifest 绑定相同 tag、版本和 sourceCommit。`pluginPayload` 覆盖随包交付的 `startup: true` 插件，版本和 Git 提交一致，交付摘要及打包哈希校验通过。
 - 发布清单中的 `desktopPayload` 包含同版本的 Desktop、官方安装包来源和 SHA-512，以及适配后的 ASAR SHA-256。
-- 本地 main、origin/main 和实际远端 main 一致；本地 tag 与远端 tag 指向同一发布提交。
+- 推送前按步骤 2 核对 main。转正时核对本地 tag、远端 tag、Actions 和清单指向同一提交，验证该提交仍在发布分支历史上。保留后续提交，不移动 tag。
 
 缺少证据时保持未完成。读取遇到瞬态网络错误时重试同一读取，不创建第二次发布。发布后默认仅读取远端状态、日志和资产元数据。
 
@@ -81,16 +89,17 @@ git ls-remote origin 'refs/tags/macos-vX.Y.Z^{}' refs/heads/main
 
 标准 App 构建调用 `macos-launcher/bundle-plugins.mjs`。`scripts/build-release.sh` 在创建 DMG 前重新验证全部文件、插件入口和来源，`scripts/publish-release.sh` 再核对发布 manifest 的完整插件记录。已有 App 只有清单、缺少本体或摘要时，同样不能通过打包门禁。
 
-先在独立目录复制 `macos-launcher/package.json` 与 `package-lock.json`，执行 `npm ci --include=dev --ignore-scripts` 准备与候选版本一致的测试工具。使用候选资源和该目录运行交付回归，公开 Release 前必须通过：
+涉及随包交付或运行时装配变更时，在独立目录复制 `macos-launcher/package.json` 与 `package-lock.json`，执行 `npm ci --include=dev --ignore-scripts` 准备与候选版本一致的测试工具。使用候选资源和该目录按影响选择交付回归，以下为完整命令：
 
 ```sh
-DSH_TEST_RUNTIME_ROOT="/绝对路径/隔离测试依赖目录" \
+export DSH_TEST_RUNTIME_ROOT="/绝对路径/隔离测试依赖目录"
+NODE_PATH="$DSH_TEST_RUNTIME_ROOT/node_modules" \
 DSH_SERVICE_TEST_RESOURCES="/绝对路径/候选.app/Contents/Resources" \
 node scripts/run-project-tests.mjs macos-launcher/runtime/plugin-build.test.mjs macos-launcher/runtime/plugin-payload.test.mjs macos-launcher/runtime/desktop-profile.test.mjs macos-launcher/runtime/startup-plugins.test.mjs macos-launcher/runtime/web-host.test.mjs macos-launcher/runtime/web-service-integration.test.mjs macos-launcher/runtime/web-packaged-host.test.mjs
 python3 -B scripts/test_release.py
 ```
 
-构建候选 App 后，使用随包资源运行完整 Flutter 验收；公开 Release 前必须通过。`DSH_TEST_NODE` 与 `DSH_TEST_NODE24` 指向本次同版本的独立 Node 文件，路径不得含空格；`DSH_LAUNCHER_TEST_PORT=0` 使真实 Web 验收分配临时端口，避免占用现有服务端口。
+完整回归获准后，用候选资源执行下列 Flutter 验收。定向验证选用相关测试文件。`DSH_TEST_NODE` 与 `DSH_TEST_NODE24` 指向本次同版本的独立 Node 文件，路径不得含空格；`DSH_LAUNCHER_TEST_PORT=0` 使真实 Web 验收分配临时端口，避免占用现有服务端口。 Web 停止确认与终端输入恢复是独立场景。仅验收 Web 时选 `Web keeps its authenticated instance`，涉及终端时同时运行 `Terminal stream through Web`，单独报告结果。
 
 ```sh
 candidate_resources="/绝对路径/候选.app/Contents/Resources"
@@ -102,7 +111,7 @@ candidate_node="/绝对路径/无空格目录/node"
   "${FLUTTER_BIN:-flutter}" test --no-pub --concurrency=1)
 ```
 
-验收覆盖全新 profile、旧测试链接升级、应用目录迁移和用户主动停用。真实 Host 必须报告固定插件为 `loaded`，实际版本和解析路径来自随包目录；只看到清单、依赖声明或文件存在均不足以验收。插件的界面验收还须打开对应侧边栏和设置入口，保留观察结果；已主动停用的插件保持停用。
+涉及插件交付变更时，验收覆盖全新 profile、旧测试链接升级、应用目录迁移和用户主动停用。真实 Host 必须报告固定插件为 `loaded`，实际版本和解析路径来自随包目录；只看到清单、依赖声明或文件存在均不足以验收。插件的界面验收还须打开对应侧边栏和设置入口，保留观察结果；已主动停用的插件保持停用。
 
 运行端从已验证的应用目录部署插件，备份旧包和 profile 声明，保留配置与凭据。部署不下载依赖、不执行包管理器。发布本身仍不安装应用或切换现有服务；真实应用安装及运行需要已有的明确授权。上述本地回归和运行验收不放入 Actions。
 

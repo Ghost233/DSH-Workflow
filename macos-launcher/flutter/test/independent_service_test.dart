@@ -5,6 +5,9 @@ import 'package:dsh_workflow_launcher/launcher_controller.dart';
 import 'package:dsh_workflow_launcher/maclauncher_integration.dart';
 import 'package:dsh_workflow_launcher/native_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../tool/fixture_processes.dart';
+
 import 'package:launcher_core/launcher_core.dart';
 
 class ServiceNative extends NativeBridge {
@@ -321,28 +324,11 @@ globalThis.fetch = (input, ...args) => {
               0x1ff,
           0x1c0,
         );
-        final observed = await Process.run('/bin/ps', [
-          '-axo',
-          'pid=,ppid=,command=',
-        ]);
-        expect(observed.exitCode, 0);
-        final hosts = observed.stdout
-            .toString()
-            .split('\n')
-            .where(
-              (line) =>
-                  line.contains('${root.path}/resources/') &&
-                  line.contains('macos-launcher/runtime/web-host.mjs'),
-            )
-            .toList();
+        final observed = await fixtureProcesses(root, 'service');
         expect(
-          hosts.length,
-          1,
-          reason: 'Concurrent launcher and official SDK starts must own exactly one real Host',
-        );
-        expect(
-          hosts.single.trim().split(RegExp(r'\s+')).first,
-          '${receipt['pid']}',
+          observed.hosts,
+          [receipt['pid']],
+          reason: 'Concurrent launcher and SDK starts must own exactly one real Host',
         );
         final client = HttpClient();
         try {
@@ -427,7 +413,7 @@ globalThis.fetch = (input, ...args) => {
             'S01_HOST_FACTS=${jsonEncode({
               'pid': receipt['pid'],
               'instanceId': receipt['lease'],
-              'concurrentHostCount': hosts.length,
+              'concurrentHostCount': observed.hosts.length,
               'pluginCount': plugins.length,
               'projectPlugins': plugins.where((row) => row['moduleName'].toString().contains('dsh-workflow')).map((row) => {'module': row['moduleName'], 'phase': row['fiberPhase']}).toList(),
               'unauthenticatedRpc': rejected.statusCode,

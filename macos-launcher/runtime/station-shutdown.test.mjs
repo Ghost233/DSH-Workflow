@@ -1,13 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn, execFileSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { copyFile, mkdtemp, mkdir, symlink, writeFile, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { shutdownStation } from './station-shutdown.mjs'
-import { stationManager } from './station-processes.mjs'
+import { stationManager, stationIdentity, stationArguments, stationProcessTable, sameStationProcess } from './station-processes.mjs'
 import { serviceRequest, serviceSocket } from './service-control.mjs'
 import { webSocket } from './web-control.mjs'
 
@@ -27,6 +27,24 @@ async function ready(socket) {
   throw new Error('manager did not become ready')
 }
 const alive = pid => { try { process.kill(pid, 0); return true } catch (error) { if (error.code === 'ESRCH') return false; throw error } }
+
+test('a scoped snapshot excludes siblings and stale process identities', async t => {
+  const owned = launch('-e', ['setInterval(()=>{},1000)'])
+  const sibling = launch('-e', ['setInterval(()=>{},1000)'])
+  t.after(async () => {
+    await Promise.all([owned, sibling].map(child => new Promise(resolve => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve()
+      child.once('close', resolve); child.kill()
+    })))
+  })
+  const row = stationIdentity(owned.pid)
+  assert.equal(row.parent, process.pid)
+  assert.deepEqual([...stationProcessTable([row]).keys()], [owned.pid])
+  const stale = { ...row, start: 'different' }
+  assert.equal(sameStationProcess(row, stale), false)
+  assert.equal(stationProcessTable([stale]).size, 0)
+  assert.equal(alive(sibling.pid), true)
+})
 
 test('exit reaps a running daily service, Web and a detached helper', {
   skip: artifact ? false : 'Requires frozen packaged resources for actual shutdown acceptance', timeout: 120000,
@@ -69,10 +87,8 @@ process.once('SIGTERM',()=>{void supervisor.close()});
   const helperPid = Number(await readFile(join(root, 'helper.pid'), 'utf8'))
   t.after(() => {
     if (!alive(helperPid)) return
-    let command
-    try { command = execFileSync('/bin/ps', ['-ww', '-p', String(helperPid), '-o', 'command='], { encoding: 'utf8' }) }
-    catch (error) { if (error.status === 1) return; throw error }
-    if (command.includes(root + '/helper-term-seen')) process.kill(helperPid, 'SIGKILL')
+    const row = stationIdentity(helperPid)
+    if (stationArguments(row).includes(root + '/helper-term-seen')) process.kill(helperPid, 'SIGKILL')
   })
   assert.equal((await serviceRequest(serviceSocket(dataRoot), { type: 'status' })).service.pid, started.service.pid)
   assert.equal((await serviceRequest(serviceSocket(dataRoot), { type: 'status' })).service.ready, true)

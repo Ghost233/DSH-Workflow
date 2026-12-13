@@ -8,6 +8,9 @@ import 'package:dsh_workflow_launcher/main.dart';
 import 'package:dsh_workflow_launcher/native_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../tool/fixture_processes.dart';
+
 import 'package:launcher_core/launcher_core.dart';
 
 import '../tool/application_probe.dart' show closeProbeResources;
@@ -68,25 +71,7 @@ Future<int?> _ownedPid(Directory root, String role) async {
   expect(await record.parent.resolveSymbolicLinks(), record.parent.path);
   expect((await record.stat()).mode & 0x3f, 0);
   final pid = (jsonDecode(await record.readAsString()) as Map)['pid'] as int;
-  final uid = (await Process.run('/usr/bin/id', [
-    '-u',
-  ])).stdout.toString().trim();
-  final identity = await Process.run('/bin/ps', [
-    '-p',
-    '$pid',
-    '-o',
-    'uid=,command=',
-  ]);
-  final command = identity.stdout.toString().trim();
-  expect(identity.exitCode, 0);
-  expect(command.startsWith('$uid '), true);
-  expect(command.contains(root.path), true);
-  expect(
-    command.contains(
-      role == 'web' ? 'global-supervisor.mjs' : 'service-manager.mjs',
-    ),
-    true,
-  );
+  expect((await fixtureProcesses(root, role)).pid, pid);
   return pid;
 }
 
@@ -124,23 +109,7 @@ Future<void> _sameHost(Directory root, Map original) async {
   expect(receipt['lease'], original['lease']);
   final managerPid = await _ownedPid(root, 'service');
   expect(managerPid, isNotNull);
-  final identity = await Process.run('/bin/ps', [
-    '-p',
-    '${receipt['pid']}',
-    '-o',
-    'ppid=,uid=,command=',
-  ]);
-  final fields = identity.stdout.toString().trim().split(RegExp(r'\s+'));
-  final uid = (await Process.run('/usr/bin/id', [
-    '-u',
-  ])).stdout.toString().trim();
-  expect(identity.exitCode, 0);
-  expect(fields.take(2), ['$managerPid', uid]);
-  expect(
-    identity.stdout.toString(),
-    contains('${root.path}/home/profiles/desktop'),
-  );
-  expect(identity.stdout.toString(), contains('web-host.mjs'));
+  expect((await fixtureProcesses(root, 'service')).hosts, [receipt['pid']]);
 }
 
 Future<void> _cleanupDaemon(
@@ -185,9 +154,16 @@ Future<void> _cleanupDaemon(
 }
 
 void main() {
+  testWebAdmission(withTerminal: false);
+  testWebAdmission(withTerminal: true);
+}
+
+void testWebAdmission({required bool withTerminal}) {
   final artifact = Platform.environment['DSH_SERVICE_TEST_RESOURCES'];
   testWidgets(
-    'Web keeps its authenticated instance through actual stop admission and cancel',
+    withTerminal
+        ? 'Terminal stream through Web survives stop admission and cancel'
+        : 'Web keeps its authenticated instance through actual stop admission and cancel',
     (tester) async {
       Directory? root;
       String? resources, webInstance;
@@ -363,12 +339,14 @@ void main() {
           final rpc = await webRpc('pluginInventory/list', {});
           expect(rpc.code, 200);
           expect((jsonDecode(rpc.text) as Map)['result']['ok'], true);
-          final terminal = await webRpc('terminal/create', {
-            'agentId': actual.taskId,
-            'request': {'id': 's03-web-terminal', 'cols': 80, 'rows': 24},
-          });
-          expect(terminal.code, 200);
-          expect((jsonDecode(terminal.text) as Map)['result']['ok'], true);
+          if (withTerminal) {
+            final terminal = await webRpc('terminal/create', {
+              'agentId': actual.taskId,
+              'request': {'id': 's03-web-terminal', 'cols': 80, 'rows': 24},
+            });
+            expect(terminal.code, 200);
+            expect((jsonDecode(terminal.text) as Map)['result']['ok'], true);
+          }
           socket = await WebSocket.connect(
             actual.url
                 .replace(scheme: 'ws', path: '/api/remote.mux')
@@ -392,28 +370,30 @@ void main() {
               socketError = error;
             },
           );
-          socket!.add(
-            jsonEncode({
-              'type': 'open',
-              'streamId': 's03-web-terminal',
-              'endpoint': 'terminal/attach',
-              'payload': {
-                'args': {'agentId': actual.taskId, 'id': 's03-web-terminal'},
+          if (withTerminal) {
+            socket!.add(
+              jsonEncode({
+                'type': 'open',
+                'streamId': 's03-web-terminal',
+                'endpoint': 'terminal/attach',
+                'payload': {
+                  'args': {'agentId': actual.taskId, 'id': 's03-web-terminal'},
+                },
+              }),
+            );
+            await _wait(
+              'a real terminal snapshot through authenticated WebSocket',
+              () async {
+                if (socketError != null) throw socketError!;
+                return frames.any(
+                  (row) =>
+                      row['type'] == 'item' &&
+                      row['value'] is Map &&
+                      (row['value'] as Map)['type'] == 'snapshot',
+                );
               },
-            }),
-          );
-          await _wait(
-            'a real terminal snapshot through authenticated WebSocket',
-            () async {
-              if (socketError != null) throw socketError!;
-              return frames.any(
-                (row) =>
-                    row['type'] == 'item' &&
-                    row['value'] is Map &&
-                    (row['value'] as Map)['type'] == 'snapshot',
-              );
-            },
-          );
+            );
+          }
           return true;
         });
         expect(attached, true);
@@ -460,19 +440,21 @@ void main() {
         );
         expect(find.byType(AlertDialog), findsOneWidget);
         final paused = await tester.runAsync(() async {
-          final marker =
-              "'${'${root!.path}/web-input-observed'.replaceAll("'", "'\"'\"'")}'";
-          socket!.add(
-            jsonEncode({
-              'type': 'item',
-              'streamId': 's03-web-terminal',
-              'value': {
-                'type': 'write',
-                'sequence': 1,
-                'data': "printf 's03-web-input\\n' >> $marker\n",
-              },
-            }),
-          );
+          if (withTerminal) {
+            final marker =
+                "'${'${root!.path}/web-input-observed'.replaceAll("'", "'\"'\"'")}'";
+            socket!.add(
+              jsonEncode({
+                'type': 'item',
+                'streamId': 's03-web-terminal',
+                'value': {
+                  'type': 'write',
+                  'sequence': 1,
+                  'data': "printf 's03-web-input\\n' >> $marker\n",
+                },
+              }),
+            );
+          }
           final refused = await webRpc('pluginInventory/list', {});
           expect(refused.code, 503);
           final service =
@@ -507,20 +489,22 @@ void main() {
           await _sameHost(root!, host!);
           await Future<void>.delayed(const Duration(milliseconds: 250));
           expect(socket!.readyState, WebSocket.open);
-          expect(
-            frames.any(
-              (row) =>
-                  row['type'] == 'item' &&
-                  row['value'] is Map &&
-                  (row['value'] as Map)['type'] == 'ack' &&
-                  (row['value'] as Map)['sequence'] == 1,
-            ),
-            false,
-          );
-          expect(
-            await File('${root!.path}/web-input-observed').exists(),
-            false,
-          );
+          if (withTerminal) {
+            expect(
+              frames.any(
+                (row) =>
+                    row['type'] == 'item' &&
+                    row['value'] is Map &&
+                    (row['value'] as Map)['type'] == 'ack' &&
+                    (row['value'] as Map)['sequence'] == 1,
+              ),
+              false,
+            );
+            expect(
+              await File('${root!.path}/web-input-observed').exists(),
+              false,
+            );
+          }
           return (service: service, web: web, httpCode: refused.code);
         });
         expect(paused, isNotNull);
@@ -530,24 +514,26 @@ void main() {
         final restored = await tester.runAsync(() async {
           final canceled = await pending!;
           expect((canceled['error'] as Map)['message'], contains('取消'));
-          await _wait(
-            'the original WebSocket input resumes after cancel',
-            () async {
-              if (socketError != null) throw socketError!;
-              return frames.any(
-                    (row) =>
-                        row['type'] == 'item' &&
-                        row['value'] is Map &&
-                        (row['value'] as Map)['type'] == 'ack' &&
-                        (row['value'] as Map)['sequence'] == 1,
-                  ) &&
-                  await File('${root!.path}/web-input-observed').exists();
-            },
-          );
-          expect(
-            await File('${root!.path}/web-input-observed').readAsString(),
-            's03-web-input\n',
-          );
+          if (withTerminal) {
+            await _wait(
+              'the original WebSocket input resumes after cancel',
+              () async {
+                if (socketError != null) throw socketError!;
+                return frames.any(
+                      (row) =>
+                          row['type'] == 'item' &&
+                          row['value'] is Map &&
+                          (row['value'] as Map)['type'] == 'ack' &&
+                          (row['value'] as Map)['sequence'] == 1,
+                    ) &&
+                    await File('${root!.path}/web-input-observed').exists();
+              },
+            );
+            expect(
+              await File('${root!.path}/web-input-observed').readAsString(),
+              's03-web-input\n',
+            );
+          }
           expect(socket!.readyState, WebSocket.open);
           final sameCookieRpc = await webRpc('pluginInventory/list', {});
           expect(sameCookieRpc.code, 200);

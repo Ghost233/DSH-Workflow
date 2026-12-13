@@ -21,7 +21,7 @@ import { startupPluginResults } from './startup-plugins.mjs'
 import { statusNotifications } from './status-notifications.mjs'
 import { readLoginShellEnvironment } from './login-shell.mjs'
 import { updateProfilePlugins, validatePluginUpdates } from './profile-plugin-update.mjs'
-import { stationDescendants, stationProcessTable } from './station-processes.mjs'
+import { sameStationProcess, stationIdentity, stationDescendants, stationProcessTable } from './station-processes.mjs'
 import { readTunnelPreference, writeTunnelPreference } from './station-dot-tunnel-control.mjs'
 import { BOTS_PACKAGE, botsHome } from './bots-profile.mjs'
 
@@ -167,10 +167,11 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
   }
   const forceStop = async owned => {
     try {
-      const table = await stationProcessTable()
-      const host = table.get(owned.pid)
-      if (child === owned && host?.parent === process.pid && host.uid === process.getuid()) {
+      const host = stationIdentity(owned.pid)
+      if (child === owned && host?.parent === process.pid) {
+        const table = stationProcessTable([host])
         for (const row of stationDescendants([owned.pid], table)) {
+          if (!sameStationProcess(row, stationIdentity(row.pid))) continue
           try { process.kill(row.pid, 'SIGKILL') }
           catch (error) { if (error.code !== 'ESRCH') log(`结束 DSH 子进程失败：${error.message}`) }
         }
