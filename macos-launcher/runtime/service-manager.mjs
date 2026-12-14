@@ -24,6 +24,7 @@ import { updateProfilePlugins, validatePluginUpdates } from './profile-plugin-up
 import { sameStationProcess, stationIdentity, stationDescendants, stationProcessTable } from './station-processes.mjs'
 import { readTunnelPreference, writeTunnelPreference } from './station-dot-tunnel-control.mjs'
 import { BOTS_PACKAGE, botsHome } from './bots-profile.mjs'
+import { readHostV8 } from './host-v8.mjs'
 
 async function health(host, timeout = 2000, profilePlugins = false) {
   const signal = AbortSignal.timeout(timeout)
@@ -56,6 +57,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
   const server = createServer()
   let child, receipt, injections, admission, starting, stopping, normalStop, stopOperation, failure = '', state = 'stopped', closing = false
   let botsGateway, botsWeb
+  let runningV8
   let controlId = 0, statusRevision = 0
   const dotTunnelPreference = join(dataRoot, 'global/.dsh-workflow/desktop/station-dot-tunnel-preference.json')
   let dotTunnel = { enabled:false, state:'off', connected:null }
@@ -83,6 +85,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
       ...(botsGateway ? { botsPort: botsGateway.port, botsLan: Boolean(botsWeb.password) } : {}),
       instanceId: receipt?.lease ?? null, pid: child?.pid ?? null,
       runtimeVersion: receipt?.runtimeVersion ?? null,
+      ...(state === 'running' && child && runningV8 ? { v8: runningV8 } : {}),
       message: paused ? '正在等待停止或重启确认，暂缓接收新工作。'
         : pluginUpdate && state === 'stopped' ? '正在更新 DSH profile 插件。'
         : failure || (state === 'running' ? lastHealth.message : state === 'stopped' ? stopMessage || null : null),
@@ -280,11 +283,15 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
         delete hostEnvironment.ELECTRON_RUN_AS_NODE
         const script = sharedHome ? fileURLToPath(new URL('./web-host.mjs', import.meta.url))
           : join(resources, 'workflow/macos-launcher/runtime/web-host.mjs')
+        const v8 = await readHostV8(sharedHome ? dirname(dataRoot) : dataRoot, {
+          bots: Boolean(sharedHome), nodeOptions: hostEnvironment.NODE_OPTIONS, report: log,
+        })
+        if (closing) throw new Error('DSH 服务管理进程正在退出')
         const owned = fork(script,
           [resources, profile.profile, join(dataRoot, 'global/.dsh-workflow/desktop'), profile.overlay,
             ...(sharedHome ? ['bots', ...profile.sharedPatches] : [])], {
             execPath: executable,
-            execArgv: ['--expose-internals', '--max-old-space-size=16384'],
+            execArgv: ['--expose-internals', ...v8.args],
             cwd: profile.profile,
             env: hostEnvironment,
             stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
@@ -367,6 +374,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
             botsGateway = gateway
           }
           receipt = actual; injections = message.injections; state = 'running'
+          runningV8 = v8.values
           currentPermissionMode = permissionMode
           log(`DSH 服务已就绪，实例 ${actual.lease}，Host PID ${owned.pid}。`)
         } catch (error) {

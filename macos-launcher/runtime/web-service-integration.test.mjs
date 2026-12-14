@@ -140,8 +140,12 @@ test('Station runs the packaged Web Host without Desktop and preserves an existi
   // Fixture the managed Host accepting a stop but never completing its shutdown.
   const hostEntry = join(resources, 'workflow/macos-launcher/runtime/web-host.mjs')
   const hostSource = await readFile(hostEntry, 'utf8')
+  const v8File = join(dataRoot, 'host-v8.json')
+  const observedFlags = join(root, 'host-flags.json')
+  await writeFile(v8File, JSON.stringify({ oldSpaceGiB: 20, semiSpaceMiB: 128 }))
   await writeFile(hostEntry, `import { spawn } from 'node:child_process'
     import { existsSync, writeFileSync } from 'node:fs'
+    writeFileSync(${JSON.stringify(observedFlags)}, JSON.stringify(process.execArgv))
     const helperFile = ${JSON.stringify(helperFile)}
     const emit = process.emit
     process.emit = function(event, ...args) {
@@ -154,11 +158,18 @@ test('Station runs the packaged Web Host without Desktop and preserves an existi
     }
     ${hostSource}`)
   const stuck = (await serviceRequest(socket, { type: 'start-service', permissionMode: 'workspace-write' })).service
+  const flags = async () => JSON.parse(await readFile(observedFlags, 'utf8'))
+  assert.deepEqual(await flags(), ['--expose-internals', '--max-old-space-size=20480', '--max-semi-space-size=128'])
+  await writeFile(v8File, JSON.stringify({ oldSpaceGiB: 16, poolSize: 2 }))
+  assert.equal((await serviceRequest(socket, { type: 'status' })).service.v8.oldSpaceGiB, 20)
   const restart = (await serviceRequest(socket, { type: 'inspect-stop', action: 'restart' })).stop
   const confirmedAt = Date.now()
   const restarted = await serviceRequest(socket, { type: 'restart-service', operationId: restart.operationId,
     confirmed: true, permissionMode: 'workspace-write' })
   assert.equal(restarted.service.ready, true)
+  assert.deepEqual(await flags(), ['--expose-internals', '--max-old-space-size=16384', '--v8-pool-size=2'])
+  assert.equal(restarted.service.v8.oldSpaceGiB, 16)
+  assert.equal(restarted.service.v8.poolSize, 2)
   assert.notEqual(restarted.service.instanceId, stuck.instanceId)
   assert.throws(() => process.kill(stuck.pid, 0), { code: 'ESRCH' })
   const helperPid = Number(await readFile(helperFile, 'utf8'))

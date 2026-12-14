@@ -112,6 +112,11 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   Future<void>? _mutation, _closeFuture;
   ServiceStatus get snapshot => _web;
   ServiceStatus get serviceSnapshot => _service;
+  Map<String, int> _hostV8 = const {}, _botsV8 = const {};
+  Map<String, int> get hostV8 =>
+      _service.state == ServiceState.running ? _hostV8 : const {};
+  Map<String, int> get botsV8 =>
+      _bots.state == ServiceState.running ? _botsV8 : const {};
   String? get logInstanceId => _logInstanceId;
   bool get logsTruncated => _logsDropped;
   bool get isActive =>
@@ -365,7 +370,9 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   }
 
   void _setServiceSnapshot(Map<String, Object?> value) {
-    _service = ServiceStatus.fromJson(objectValue(value['service']));
+    final service = objectValue(value['service']);
+    _service = ServiceStatus.fromJson(service);
+    _hostV8 = _readV8(service['v8']);
     final dot = value['dotTunnel'];
     dotTunnelState = dot is Map && dot['state'] is String
         ? dot['state'] as String
@@ -602,7 +609,14 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     final service = value?['service'] as Map?;
     activeBotsPort = service?['botsPort'] as int?;
     botsLan = service?['botsLan'] == true;
+    _botsV8 = _readV8(service?['v8']);
   }
+
+  Map<String, int> _readV8(Object? value) => {
+    if (value is Map)
+      for (final MapEntry(:key, :value) in value.entries)
+        if (key is String && value is int) key: value,
+  };
 
   Future<void> saveBotsPort(String text) async {
     final port = int.tryParse(text.trim(), radix: 10);

@@ -15,6 +15,7 @@ import 'lifecycle_probe_process.dart';
 import 'maclauncher_integration.dart';
 import 'native_bridge.dart';
 import 'service_stop.dart';
+import 'v8_settings.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -293,6 +294,10 @@ class _LauncherPageState extends State<LauncherPage> {
                   icon: Icon(Icons.link),
                   label: Text('Dot 配置'),
                 ),
+                NavigationRailDestination(
+                  icon: Icon(Icons.tune),
+                  label: Text('V8 参数'),
+                ),
               ],
             ),
             const VerticalDivider(width: 1),
@@ -303,6 +308,7 @@ class _LauncherPageState extends State<LauncherPage> {
                   1 => _plugins(),
                   2 => _logs(),
                   3 => _dotConfiguration(),
+                  4 => _v8Settings(),
                   _ => _overview(),
                 },
               ),
@@ -380,6 +386,26 @@ class _LauncherPageState extends State<LauncherPage> {
       ]),
     ],
   );
+
+  Widget _v8Settings() => ListView(
+    children: [
+      _section('V8 参数', [
+        V8SettingsTable(
+          dataRoot: model.environment.dataRoot,
+          hostRunning: _v8Running(model.serviceSnapshot.state),
+          botsRunning: _v8Running(model.botsSnapshot.state),
+          hostV8: model.hostV8,
+          botsV8: model.botsV8,
+        ),
+      ]),
+    ],
+  );
+
+  bool? _v8Running(ServiceState state) => switch (state) {
+    ServiceState.running => true,
+    ServiceState.unknown => null,
+    _ => false,
+  };
 
   Widget _overview() => ListView(
     children: [
