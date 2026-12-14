@@ -1,1 +1,9 @@
-{"version":"0.3.0-rc.1","format":"zip","url":"https://download.deepseek.com/dsh-desk/bin/mac-arm64/develop/deepseek-harness-0.3.0-rc.1-mac-arm64.zip","bytes":375464823,"sha512":"bhdwqbYjR4YO+80RGtskTVPdjB07lv2DudEuzj3gdQzTSS8I2nWNlibTV5HA6qGS8NRW8BW6uiNC1hx4hKPyPw==","signingTeam":"NAN929V4UM","mainSha256":"784a8a42fb5e281a43d557e720c57f802e6fb7f0d2f15260563ab4fb14427782"}
+{
+  "version": "0.3.0-rc.2",
+  "format": "zip",
+  "url": "https://download.deepseek.com/dsh-desk/bin/mac-arm64/develop/deepseek-harness-0.3.0-rc.2-mac-arm64.zip",
+  "bytes": 376552722,
+  "sha512": "wyxz7oyQv0vJq76f5RmvDGhZXUl2oru8N7nNWk4f+Zj4snpUgoKdA2ipCcEtyEXfaUv+0o72bmwHwsqP7sQl4A==",
+  "signingTeam": "NAN929V4UM",
+  "mainSha256": "e82fe64425f60a1450b6cb69c2f62b79e54fdc1815350e53c4378d515187ab80"
+}
