@@ -92,7 +92,7 @@ def credential_helper(account_dir):
     executable = shutil.which("gh")
     if not executable:
         raise ValueError("找不到 gh 可执行文件，无法写入 GitHub HTTPS 凭据。")
-    gh = Path(executable).resolve()
+    gh = Path(executable).absolute()  # 不跟随符号链接：保留 /opt/homebrew/bin/gh，避免 Cellar 版本路径随 gh 升级失效
     return "!env -u GH_TOKEN -u GITHUB_TOKEN -u GH_DEBUG GH_CONFIG_DIR={} {} auth git-credential".format(
         shlex.quote(str(account_dir)), shlex.quote(str(gh)),
     )
