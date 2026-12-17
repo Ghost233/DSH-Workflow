@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isProfilePlugin } from './delivery-manifest.mjs'
 import { readPluginConfiguration } from './plugin-configuration.mjs'
-import { compareVersions, exactVersion, isRegistryDependency } from './plugin-versions.mjs'
+import { compareVersions, exactVersion, fetchOfficialProfileCompanion, isOfficialProfileCompanion, isRegistryDependency } from './plugin-versions.mjs'
 import { redact } from './service-control.mjs'
 import { BOTS_PACKAGE, installBots, installedBots, isBotsPackage } from './bots-profile.mjs'
 import { fetchGitHubPluginLatest, isGitHubReleaseDependency } from './github-release-plugins.mjs'
@@ -17,7 +17,7 @@ export function validatePluginUpdates(targets) {
   }
 }
 
-export async function updateProfilePlugins({ resources, home, dataRoot, targets, bots = false, fetchGitHubLatest = fetchGitHubPluginLatest, stageGithub = stageVerifiedGithubPlugin }) {
+export async function updateProfilePlugins({ resources, home, dataRoot, targets, bots = false, fetchGitHubLatest = fetchGitHubPluginLatest, stageGithub = stageVerifiedGithubPlugin, fetchOfficial = fetchOfficialProfileCompanion }) {
   validatePluginUpdates(targets)
   const config = await readPluginConfiguration(resources)
   if (config?.npmStartup !== 'profile') throw new Error('当前应用未启用 DSH profile 插件管理')
@@ -57,11 +57,19 @@ export async function updateProfilePlugins({ resources, home, dataRoot, targets,
         const githubDependency = releaseSource && (releaseSource.localBinding
           ? typeof declared === 'string' && canBindGithubPlugin(config, name, installed, false)
           : isGitHubReleaseDependency(releaseSource, declared, installed.version))
-        if (pinned && !isProfilePlugin(config, pinned) || name.startsWith('@deepseek-ai/dsh-')
+        const official = isOfficialProfileCompanion(name)
+        if (pinned && !isProfilePlugin(config, pinned) || (name.startsWith('@deepseek-ai/dsh-') && !official)
           || !(isRegistryDependency(name, declared) || githubDependency) || installed.name !== name || !installed.dsh?.bundle) {
           throw new Error('仅可更新当前 DSH profile 里的 npm 插件或已登记的 GitHub Release Bundle')
         }
         if (releaseSource?.localBinding && !githubDependency) throw new Error('GitHub 绑定的安装状态已改变，请刷新后重试')
+        if (official) {
+          const runtime = JSON.parse(await readFile(join(resources, 'workflow/dsh-runtime.json'), 'utf8'))
+          if (pinned || releaseSource || !isRegistryDependency(name, declared) || version !== runtime.version) {
+            throw new Error('此官方插件只能通过官方 npm 更新到当前 Station 内置的 DSH 版本')
+          }
+          if (compareVersions(version, installed.version) === 1) await fetchOfficial(name, version, config.registry)
+        }
         if (compareVersions(version, installed.version) !== 1) {
           results.push({ name, version: installed.version, status: 'skipped', message: '已安装相同或更新的版本' })
           continue

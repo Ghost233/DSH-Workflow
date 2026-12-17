@@ -89,6 +89,22 @@ async function fetchNpmLatest(name, registry) {
   return manifest.version
 }
 
+// These two optional official bundles are installed in the profile, but
+// depend on exact DSH peers. Never offer an arbitrary npm latest for them.
+export const isOfficialProfileCompanion = name =>
+  name === '@deepseek-ai/dsh-feishu' || name === '@deepseek-ai/dsh-client-ui-sidechat'
+
+export async function fetchOfficialProfileCompanion(name, version, registry) {
+  if (!isOfficialProfileCompanion(name) || !exactVersion(version)) throw new Error('无效的官方插件版本')
+  const response = await fetch(new URL(`${encodeURIComponent(name)}/${encodeURIComponent(version)}`,
+    registry.endsWith('/') ? registry : `${registry}/`), { signal: AbortSignal.timeout(5000) })
+  if (!response.ok) throw new Error(`Registry HTTP ${response.status}`)
+  const manifest = await response.json()
+  if (manifest?.name !== name || manifest.version !== version || !manifest.dsh?.bundle) {
+    throw new Error('官方插件包名、版本或 Bundle 声明不匹配')
+  }
+}
+
 async function botsPluginRow(dataRoot, registry, fetchLatest) {
   const profile = join(botsHome(botsDataRoot(dataRoot)), 'profiles/bots')
   const row = { name: BOTS_PACKAGE, profiles: ['bots'], source: 'bots 配置',
@@ -113,7 +129,8 @@ async function botsPluginRow(dataRoot, registry, fetchLatest) {
 
 /** Read installed versions and query the configured release channel. */
 export async function checkPluginVersions({ resourcesRoot, dataRoot, home = process.env.DSH_HOME || join(homedir(), '.dsh'),
-  profileName, fetchLatest = fetchNpmLatest, fetchGitHubLatest = fetchGitHubPluginLatest } = {}) {
+  profileName, fetchLatest = fetchNpmLatest, fetchGitHubLatest = fetchGitHubPluginLatest,
+  fetchOfficial = fetchOfficialProfileCompanion } = {}) {
   const resources = resolve(resourcesRoot)
   const workflow = join(resources, 'workflow')
   const rows = []
@@ -238,6 +255,25 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
       : exactVersion(declared) ? declared : declared === null ? null
       : /^(?:file:|link:|workspace:)/.test(declared) ? '本地引用' : '非精确版本引用'
     if (row.status === 'error') continue
+    if (isOfficialProfileCompanion(row.name) && configuration?.npmStartup === 'profile' &&
+      profile === join(home, 'profiles/desktop') && !configuredPlugin && !githubNames.has(row.name) &&
+      installedBundles.has(row.name) && isRegistryDependency(row.name, declared) && exactVersion(runtime?.version)) {
+      row.expected = runtime.version
+      row.status = row.current === runtime.version ? 'coupled' : 'drift'
+      row.note = `官方插件需与当前 Station 的 DSH ${runtime.version} 同版本，不随应用交付`
+      if (compareVersions(runtime.version, row.current) === 1) {
+        try {
+          await fetchOfficial(row.name, runtime.version, configuration.registry)
+          row.latest = runtime.version
+          row.updatable = true
+          row.note = '可在 Station 更新至与当前 DSH 匹配的版本'
+        } catch {
+          row.latestStatus = 'unavailable'
+          row.note = `尚无法核验与 DSH ${runtime.version} 匹配的官方插件包`
+        }
+      }
+      continue
+    }
     if (row.expected) {
       const declarationMismatch = configuredTarget ? declared !== expectedDeclaration : exactVersion(declared) && declared !== row.expected
       const followsRuntime = configuredTarget === undefined && bundledTarget === undefined && runtimeTarget !== undefined
@@ -299,7 +335,8 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
     }))
   }
   for (const row of rows) {
-    row.profiles = row.name === DEFAULT_ONLY_PLUGIN || isBotsPackage(row.name) ? ['default'] : ['default', 'bots']
+    row.profiles = row.name === DEFAULT_ONLY_PLUGIN || isBotsPackage(row.name) || isOfficialProfileCompanion(row.name)
+      ? ['default'] : ['default', 'bots']
   }
   if (dataRoot) rows.push(await botsPluginRow(dataRoot, configuration?.registry, fetchLatest))
   return { checkedAt: new Date().toISOString(), rows, actualScope: 'installed-files', policy: configuration?.npmStartup === 'profile'
