@@ -21,9 +21,6 @@ class PluginRow {
   PluginRow(Map<String, Object?> value)
     : name = value['name'] as String,
       source = value['source'] as String,
-      profiles =
-          (value['profiles'] as List?)?.whereType<String>().toList() ??
-          const [],
       current = value['current'] as String?,
       latest = value['latest'] as String?,
       latestUnavailable = value['latestStatus'] == 'unavailable',
@@ -37,7 +34,6 @@ class PluginRow {
       githubBindable = value['githubBindable'] == true,
       updatable = value['updatable'] as bool? ?? false;
   final String name, source, status;
-  final List<String> profiles;
   final String? current,
       latest,
       expected,
@@ -112,11 +108,9 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   Future<void>? _mutation, _closeFuture;
   ServiceStatus get snapshot => _web;
   ServiceStatus get serviceSnapshot => _service;
-  Map<String, int> _hostV8 = const {}, _botsV8 = const {};
+  Map<String, int> _hostV8 = const {};
   Map<String, int> get hostV8 =>
       _service.state == ServiceState.running ? _hostV8 : const {};
-  Map<String, int> get botsV8 =>
-      _bots.state == ServiceState.running ? _botsV8 : const {};
   String? get logInstanceId => _logInstanceId;
   bool get logsTruncated => _logsDropped;
   bool get isActive =>
@@ -133,7 +127,6 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     fullAccess = environment.fullAccess;
     allowLanSettings = environment.allowLanSettings;
     hideWindowOnStart = environment.hideWindowOnStart;
-    botsPort = environment.botsPort;
     _password = environment.password;
     loginStatus = environment.loginStatus;
     initialized = true;
@@ -189,7 +182,6 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       final child = await _startProcess(node, [
         script('launcher-events.mjs'),
         environment.dataRoot,
-        if (File(script('bots-profile.mjs')).existsSync()) 'bots',
       ], environment: processEnvironment);
       if (_closed) {
         await child.stdin.close();
@@ -206,24 +198,6 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
             try {
               final event = objectValue(jsonDecode(line));
               final source = event['source'];
-              if (source == 'bots') {
-                if (changingBots) return;
-                final value = event['value'];
-                _readBotsPort(value is Map ? value : null);
-                _bots = value is Map
-                    ? ServiceStatus.fromJson(objectValue(value['service']))
-                    : ServiceStatus(
-                        state: event['missing'] == true
-                            ? ServiceState.stopped
-                            : ServiceState.unknown,
-                        ready: false,
-                        message: event['missing'] == true
-                            ? null
-                            : event['error'] as String?,
-                      );
-                notifyListeners();
-                return;
-              }
               if (source != 'service' && source != 'web') {
                 throw const FormatException('Unknown status source');
               }
@@ -266,7 +240,6 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
           _statusEvents = null;
           _service = ServiceStatus(state: ServiceState.unknown, ready: false);
           _web = ServiceStatus(state: ServiceState.unknown, ready: false);
-          _bots = ServiceStatus(state: ServiceState.unknown, ready: false);
           reportError(_statusDisconnected);
         }),
       );
@@ -313,7 +286,6 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   Future<Map<String, Object?>> _serviceCommand(
     String type, {
     Map<String, Object?> fields = const {},
-    bool bots = false,
   }) async {
     if (const {
       'start-service',
@@ -321,7 +293,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       'authorize-notifications',
       'set-dot-tunnel',
     }.contains(type)) {
-      await _ensureStationManager(bots ? 'bots' : 'service');
+      await _ensureStationManager('service');
     }
     final child = await _startProcess(
       node,
@@ -330,7 +302,6 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
         environment.dataRoot,
         environment.resources,
         environment.home,
-        if (bots) 'bots',
       ],
       environment: {
         ...processEnvironment,
@@ -339,14 +310,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     );
     final output = child.stdout.transform(utf8.decoder).join();
     final diagnostics = child.stderr.transform(utf8.decoder).join();
-    child.stdin.writeln(
-      jsonEncode({
-        'type': type,
-        ...fields,
-        if (bots && (type == 'start-service' || type == 'restart-service'))
-          'port': botsPort,
-      }),
-    );
+    child.stdin.writeln(jsonEncode({'type': type, ...fields}));
     await child.stdin.close();
     final code = await child.exitCode;
     final text = await output;
@@ -359,13 +323,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       throw StateError(reply['error'] as String? ?? '服务管理入口退出 $code：$stderr');
     }
     final value = objectValue(reply['value']);
-    if (bots) {
-      _readBotsPort(value);
-      _bots = ServiceStatus.fromJson(objectValue(value['service']));
-      if (!_closed) notifyListeners();
-    } else {
-      _setServiceSnapshot(value);
-    }
+    _setServiceSnapshot(value);
     return value;
   }
 
@@ -447,7 +405,6 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   bool _serviceCommitStarted = false;
   String? serviceActionMessage;
   String? _pendingServiceStop;
-  bool _pendingServiceStopForBots = false;
   Future<void> restartService() async {
     await _changeService('restart');
   }
@@ -455,12 +412,10 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   Future<Map<String, Object?>?> _changeService(
     String action, {
     List<Map<String, String>>? targets,
-    bool bots = false,
   }) async {
     if (exiting) throw StateError('正在退出 Station，请等待清理完成。');
     if (_closed || exiting) throw StateError('启动器正在退出');
     if (_changingService) throw StateError('DSH 服务已有停止或重启操作正在进行');
-    if (bots && changingBots) throw StateError('bots 服务正在进行其他操作');
     if (updatingPlugins && targets == null) throw StateError('DSH 插件正在更新');
     final verb = targets != null
         ? '更新插件'
@@ -468,27 +423,24 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
         ? '重启'
         : '停止';
     _changingService = true;
-    if (bots) changingBots = true;
     if (targets == null) serviceActionMessage = '正在检查未完成的 DSH 工作…';
-    if (bots || targets == null) notifyListeners();
+    if (targets == null) notifyListeners();
     String? pending;
     try {
       if (targets != null) {
-        await _serviceCommand('status', bots: bots);
-        final service = bots ? _bots : _service;
+        await _serviceCommand('status');
+        final service = _service;
         if (service.state == ServiceState.stopped ||
             service.state == ServiceState.failed) {
           return await _serviceCommand(
             'update-plugins',
             fields: {'targets': targets},
-            bots: bots,
           );
         }
       }
       final value = await _serviceCommand(
         'inspect-stop',
         fields: {'action': action},
-        bots: bots,
       );
       final inspection = ServiceStopInspection(objectValue(value['stop']));
       if (inspection.stopped) {
@@ -496,7 +448,6 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
           return await _serviceCommand(
             'update-plugins',
             fields: {'targets': targets},
-            bots: bots,
           );
         }
         if (action == 'restart') await _startService();
@@ -505,7 +456,6 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       pending = inspection.operationId;
       if (pending == null) throw StateError('DSH 停止检查缺少操作标识');
       _pendingServiceStop = pending;
-      _pendingServiceStopForBots = bots;
       if (_closed) throw StateError('启动器正在退出，已取消 DSH 停止操作');
       var confirmed = false;
       if (inspection.needsConfirmation) {
@@ -541,7 +491,6 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
             'confirmed': confirmed,
             'targets': ?targets,
           },
-          bots: bots,
         );
         pending = null;
         return result;
@@ -554,15 +503,13 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
           await _serviceCommand(
             'cancel-stop',
             fields: {'operationId': pending},
-            bots: bots,
           );
         }
       } finally {
         _pendingServiceStop = null;
         _changingService = false;
-        if (bots) changingBots = false;
         if (targets == null) serviceActionMessage = null;
-        if (!_closed && (bots || targets == null)) notifyListeners();
+        if (!_closed && (targets == null)) notifyListeners();
       }
     }
   }
@@ -590,100 +537,11 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     return _service;
   }
 
-  ServiceStatus _bots = ServiceStatus(
-    state: ServiceState.stopped,
-    ready: false,
-  );
-  ServiceStatus get botsSnapshot => _bots;
-  bool changingBots = false;
-
-  Future<void> startBots() => _withBotsControl(() async {
-    await _serviceCommand('start-service', bots: true);
-  });
-
-  int botsPort = 33081;
-  int? activeBotsPort;
-  bool botsLan = false;
-
-  void _readBotsPort(Map? value) {
-    final service = value?['service'] as Map?;
-    activeBotsPort = service?['botsPort'] as int?;
-    botsLan = service?['botsLan'] == true;
-    _botsV8 = _readV8(service?['v8']);
-  }
-
   Map<String, int> _readV8(Object? value) => {
     if (value is Map)
       for (final MapEntry(:key, :value) in value.entries)
         if (key is String && value is int) key: value,
   };
-
-  Future<void> saveBotsPort(String text) async {
-    final port = int.tryParse(text.trim(), radix: 10);
-    if (port == null || port < 1 || port > 65535 || port == 33080) {
-      throw StateError('请输入 1–65535 的端口，33080 已留给主 Web');
-    }
-    await savePreferences(fullAccess, allowLanSettings, botsPort: port);
-  }
-
-  Future<void> refreshBots() => _withBotsControl(() async {
-    await _serviceCommand('status', bots: true);
-  });
-
-  Future<void> stopBots(
-    Future<bool> Function(ServiceStopInspection) confirm, {
-    bool restart = false,
-  }) => _withBotsControl(() async {
-    final value = await _serviceCommand(
-      'inspect-stop',
-      fields: {'action': restart ? 'restart' : 'stop'},
-      bots: true,
-    );
-    final inspection = ServiceStopInspection(objectValue(value['stop']));
-    if (inspection.stopped) return;
-    final operationId = inspection.operationId;
-    if (operationId == null) throw StateError('bots 停止检查缺少操作标识');
-    var committed = false;
-    try {
-      final confirmed =
-          inspection.needsConfirmation && await confirm(inspection);
-      if (_closed || exiting || inspection.needsConfirmation && !confirmed) {
-        return;
-      }
-      await _serviceCommand(
-        restart ? 'restart-service' : 'stop-service',
-        fields: {'operationId': operationId, 'confirmed': confirmed},
-        bots: true,
-      );
-      committed = true;
-    } finally {
-      if (!committed && !_closed && !exiting) {
-        await _serviceCommand(
-          'cancel-stop',
-          fields: {'operationId': operationId},
-          bots: true,
-        );
-      }
-    }
-  });
-
-  Future<void> _withBotsControl(Future<void> Function() action) async {
-    if (_closed || exiting || changingBots) return;
-    changingBots = true;
-    notifyListeners();
-    try {
-      await action();
-    } catch (_) {
-      await _serviceCommand(
-        'status',
-        bots: true,
-      ).catchError((Object _) => <String, Object?>{});
-      rethrow;
-    } finally {
-      changingBots = false;
-      if (!_closed) notifyListeners();
-    }
-  }
 
   Future<void> setDotTunnelEnabled(bool enabled) =>
       _runDotTunnelCommand('set-dot-tunnel', fields: {'enabled': enabled});
@@ -933,17 +791,9 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     bool access,
     bool lan, {
     bool? hideWindowOnStart,
-    int? botsPort,
   }) async {
     final hide = hideWindowOnStart ?? this.hideWindowOnStart;
-    final port = botsPort ?? this.botsPort;
-    await native.savePreferences(
-      access,
-      lan,
-      hideWindowOnStart: hide,
-      botsPort: port,
-    );
-    this.botsPort = port;
+    await native.savePreferences(access, lan, hideWindowOnStart: hide);
     fullAccess = access;
     allowLanSettings = lan;
     this.hideWindowOnStart = hide;
@@ -956,11 +806,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     }
     await native.savePassword(value);
     _password = value;
-    await Future.wait([
-      if (isActive) _webCommand('set-password'),
-      if (activeBotsPort != null)
-        _serviceCommand('set-bots-password', bots: true),
-    ]);
+    await Future.wait([if (isActive) _webCommand('set-password')]);
     notifyListeners();
   }
 
@@ -1053,39 +899,22 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     pluginUpdateResults = [];
     notifyListeners();
     try {
-      final results = <Map<String, Object?>>[];
-      final restartFailures = <String>[];
-      for (final bots in [false, true]) {
-        final targets = [
-          for (final row in eligible)
-            if ((!row.profiles.contains('default') &&
-                    row.profiles.contains('bots')) ==
-                bots)
-              {
-                'name': row.name,
-                'version': row.latest!,
-                if (row.githubRepository != null)
-                  'githubRepository': row.githubRepository!,
-                if (row.githubTagPrefix != null)
-                  'githubTagPrefix': row.githubTagPrefix!,
-              },
-        ];
-        if (targets.isEmpty) continue;
-        final value = await _changeService(
-          'stop',
-          targets: targets,
-          bots: bots,
-        );
-        final rows = value?['pluginUpdates'];
-        if (rows is! List) throw const FormatException('缺少插件更新结果');
-        results.addAll(rows.map(objectValue));
-        final service = bots ? _bots : serviceSnapshot;
-        if (service.state == ServiceState.failed) {
-          restartFailures.add(
-            '${bots ? 'bots' : 'DSH'} 恢复启动失败 · ${service.message ?? '请查看服务日志'}',
-          );
-        }
-      }
+      final targets = [
+        for (final row in eligible)
+          {
+            'name': row.name,
+            'version': row.latest!,
+            if (row.githubRepository != null)
+              'githubRepository': row.githubRepository!,
+            if (row.githubTagPrefix != null)
+              'githubTagPrefix': row.githubTagPrefix!,
+          },
+      ];
+      final value = await _changeService('stop', targets: targets);
+      final rows = value?['pluginUpdates'];
+      if (rows is! List) throw const FormatException('缺少插件更新结果');
+      final results = rows.map(objectValue);
+      final service = serviceSnapshot;
       pluginUpdateResults = [
         for (final row in results)
           '${row['name']} ${row['version']}  ${switch (row['status']) {
@@ -1093,7 +922,8 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
             'skipped' => row['message'] ?? '已跳过',
             _ => '更新失败 · ${row['message'] ?? '原因未知'}',
           }}',
-        ...restartFailures,
+        if (service.state == ServiceState.failed)
+          'DSH 恢复启动失败 · ${service.message ?? '请查看服务日志'}',
       ];
       await checkPlugins();
     } finally {
@@ -1175,7 +1005,6 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       await _serviceCommand(
         'cancel-stop',
         fields: {'operationId': _pendingServiceStop},
-        bots: _pendingServiceStopForBots,
       );
       _pendingServiceStop = null;
     }

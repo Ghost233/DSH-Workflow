@@ -3,8 +3,8 @@ import { join } from 'node:path'
 
 const inRange = (value, min, max) => Number.isInteger(value) && value >= min && value <= max
 
-export async function readHostV8(stationRoot, { bots = false, nodeOptions = '', report = () => {} } = {}) {
-  const filename = bots ? 'bots-v8.json' : 'host-v8.json'
+export async function readHostV8(stationRoot, { nodeOptions = '', report = () => {} } = {}) {
+  const filename = 'host-v8.json'
   let settings
   try {
     settings = JSON.parse(await readFile(join(stationRoot, filename), 'utf8'))

@@ -4,9 +4,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { SERVICE_MANAGER_GENERATION, serviceRequest, serviceSocket, serviceDirectory, privateDirectory, redact } from './service-control.mjs'
-import { botsDataRoot } from './bots-profile.mjs'
 
-async function ensureServiceManager({ dataRoot, resources, home, requestType, bots }) {
+async function ensureServiceManager({ dataRoot, resources, home, requestType }) {
   const socket = serviceSocket(dataRoot)
   const usable = status => {
     if (['start-service', 'update-plugins', 'set-dot-tunnel'].includes(requestType) && status.managerGeneration !== SERVICE_MANAGER_GENERATION) {
@@ -25,7 +24,7 @@ async function ensureServiceManager({ dataRoot, resources, home, requestType, bo
       const env = { ...process.env }
       delete env.DSH_LAUNCH_PASSWORD
       const child = spawn(process.execPath, [fileURLToPath(new URL('./service-manager.mjs', import.meta.url)),
-        dataRoot, resources, home, ...(bots ? ['--bots'] : [])], {
+        dataRoot, resources, home], {
         stdio: ['ignore', log.fd, log.fd], cwd: resources, env,
       })
       await new Promise((accept, reject) => { child.once('spawn', accept); child.once('error', reject) })
@@ -44,21 +43,11 @@ async function ensureServiceManager({ dataRoot, resources, home, requestType, bo
 
 if (import.meta.main) {
   try {
-    const [stationRoot, resources, home, profile] = process.argv.slice(2)
-    if (!stationRoot || !resources || !home || profile && profile !== 'bots') throw new Error('Invalid service paths')
-    const bots = profile === 'bots'
-    const dataRoot = bots ? botsDataRoot(stationRoot) : stationRoot
+    const [dataRoot, resources, home, ...extra] = process.argv.slice(2)
+    if (!dataRoot || !resources || !home || extra.length) throw new Error('Invalid service paths')
     let body = ''
     for await (const chunk of process.stdin) { body += chunk; if (body.length > 16 * 1024) throw new Error('Control request too large') }
     const request = JSON.parse(body)
-    if (bots && ['start-service', 'restart-service', 'set-bots-password'].includes(request.type)) {
-      request.botsWeb = { port: request.port ?? 33081, password: process.env.DSH_LAUNCH_PASSWORD,
-        allowLanSettings: process.env.DSH_ALLOW_LAN_SETTINGS === '1' }
-    }
-    if (bots && !['start-service', 'restart-service', 'set-bots-password', 'status', 'logs', 'connect-web', 'inspect-stop', 'cancel-stop', 'stop-service', 'update-plugins'].includes(request.type)) {
-      throw new Error('bots profile 不支持此管理操作。')
-    }
-    if (bots && ['start-service', 'update-plugins'].includes(request.type)) await privateDirectory(dataRoot)
     if (['connect-desktop', 'desktop-session', 'desktop-drag'].includes(request.type)) {
       throw new Error('此请求仅供 Station 随包桌面客户端使用。')
     }
@@ -67,12 +56,9 @@ if (import.meta.main) {
       request.runtimeVersion = JSON.parse(await readFile(join(resources, 'workflow/dsh-runtime.json'), 'utf8')).version
     }
     const manager = ['start-service', 'authorize-notifications', 'update-plugins', 'set-dot-tunnel'].includes(request.type)
-      ? await ensureServiceManager({ dataRoot, resources, home, requestType: request.type, bots })
-      : { socket: (() => {
-        try { return serviceSocket(dataRoot) }
-        catch (error) { if (!bots || error.code !== 'ENOENT') throw error }
-      })() }
-    if (manager.socket && ['inspect-stop', 'stop-service', 'restart-service'].includes(request.type)) {
+      ? await ensureServiceManager({ dataRoot, resources, home, requestType: request.type })
+      : { socket: serviceSocket(dataRoot) }
+    if (['inspect-stop', 'stop-service', 'restart-service'].includes(request.type)) {
       const status = await serviceRequest(manager.socket, { type: 'status' })
       if (status.managerGeneration !== SERVICE_MANAGER_GENERATION) {
         throw new Error('检测到旧版后台管理器。请从菜单栏退出 Station，再重新打开。')
@@ -80,12 +66,9 @@ if (import.meta.main) {
     }
     let value
     const timeout = request.type === 'update-plugins' ? 0
-      : bots && request.type === 'restart-service' ? 90_000
-      : bots && request.type === 'start-service' ? 60_000
       : request.type === 'restart-service' ? 55_000
       : ['restart-dot-tunnel', 'configure-dot-tunnel', 'dot-setup-preview'].includes(request.type) ? 15_000 : undefined
     try {
-      if (!manager.socket) throw Object.assign(new Error('bots profile 尚未启动。'), { code: 'ENOENT' })
       value = await serviceRequest(manager.socket, request, timeout)
     }
     catch (error) {

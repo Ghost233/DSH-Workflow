@@ -2,7 +2,7 @@
 
 启动器界面、应用侧业务控制与 SDK 接入采用 Flutter/Dart，与 MacLauncher 使用同一技术体系并保持独立仓库。Swift 仅保留 macOS 原生接口。接入和统一检查流程见 [Flutter 启动器说明](flutter/README.md)。
 
-日常 DSH Host 继续读取 `$DSH_HOME/profiles/desktop`。官方 Desktop 客户端和带密码的 Web 入口连接这个 Host。Station 也可以单独运行 `bots` profile。
+日常 DSH Host 继续读取 `$DSH_HOME/profiles/desktop`。官方 Desktop 客户端和带密码的 Web 入口连接这个 Host。
 
 Station 生成启动覆盖配置并加载 `dsh-station-bridge`。桥接发布权限为 `0600` 的 DSH 就绪记录，提供停机检查和模型授权。启动器通过 DSH 官方清单读取插件加载状态。
 
@@ -54,21 +54,11 @@ bash "$with_flutter_xcode" node macos-launcher/build-candidate.mjs npm 0.2.2-rc.
 
 服务启动时按本地名单检查全局插件是否已安装，缺包时列出补装命令。随包组件使用构建时固定的版本。插件的加载结果和跳过原因可在日志中查看。
 
-### bots profile
-
-在 Station 总览的 `bots` 区使用「启动 bots」「打开 bots」和「停止 bots」。首次启动从 npm 安装并校验 `@kadaliao/dsh-bots` 的最新版本，后续可在 Station「插件」页更新。点击「打开 bots」会打开仅本机可访问的 DSH Web。打开侧栏 **Bots → 任务 → 打开会话** 可进入任务的原生会话，查看消息、处理审批或直接给任务发消息。
-
-`bots` 使用单独的管理器、Host 进程、动态回环端口与 `~/Library/Application Support/DSH Workflow/bots/home`。会话、定时任务、Bot 数据和浏览器登录状态存放在该实例中。在「管理 → 访问与权限」保存 bots 启动端口（默认 `33081`，范围 1–65535，保留主 Web 的 `33080`），下次启动或重启 bots 时生效。未设置内网密码时只监听本机，已设置时使用 Station 的内网密码和独立登录会话。启动后点击管理页的 bots 地址打开，也可刷新状态。停止或重启 bots 前检查它自己的工作状态，必要时弹出确认；日常 DSH 仍可继续运行。退出 Station 会回收两个实例的受管进程。
-
-公共模型和 MCP 配置、插件安装及启用状态在日常 profile 维护。bots 启动时读取同一份配置并引用同一套已安装插件文件，公共配置变更可通过单独重启 bots 生效。两个实例直接使用相同的 HomeRepo、子仓库、`~/.agents/AGENTS.md`、`~/.agents/skills` 和模型凭据。现有 Hub Bot 渠道继续由日常实例接收。
-
-Station 的「插件」页在插件名称旁标明所属 profile。`default` 代表日常实例，`bots` 代表 Bot 实例，共用插件同时显示两个标签。安装状态和版本仍在同一行查看。
-
 ### V8 参数
 
-在管理页选择主 Host 或 Bots。当前值来自该服务本次启动参数，默认值来自 Station 和随包 Node 的配置。半空间、初始老生代和堆增长率的 0 表示由引擎决定，不能用来判断实际内存占用。
+在管理页查看主 Host 的 V8 参数。当前值来自该服务本次启动参数，默认值来自 Station 和随包 Node 的配置。半空间、初始老生代和堆增长率的 0 表示由引擎决定，不能用来判断实际内存占用。
 
-输入新值后点击「保存」，再重启对应的 DSH 服务。保存前输入只保留在页面，切换服务不会写入另一份配置。「恢复默认」也需点击「保存」确认。保存不会重启服务，正在运行的实例仍显示原值。首次从旧版升级时，先结束重要任务，再完全退出并重新打开 Station。
+输入新值后点击「保存」，再重启 DSH 服务。保存前输入只保留在页面。「恢复默认」也需点击「保存」确认。保存不会重启服务，正在运行的实例仍显示原值。首次从旧版升级时，先结束重要任务，再完全退出并重新打开 Station。
 
 启动器提供“打开桌面版”和“打开 Web”入口。首次使用 Web 需要设置访问密码。服务未运行或版本不兼容时会显示原因。每个工程在 DSH 内选择工作目录。关闭 Desktop 后，共享 Host 和 Web 入口继续运行。
 

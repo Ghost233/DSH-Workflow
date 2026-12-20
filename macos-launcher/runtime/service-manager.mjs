@@ -3,8 +3,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
 import { appendFile, mkdir, readFile } from 'node:fs/promises'
-import { dirname, join, delimiter } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join, delimiter } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
@@ -14,7 +13,6 @@ import { dshReadiness } from '../../scripts/dsh-readiness.mjs'
 import { SERVICE_PROTOCOL, SERVICE_MANAGER_GENERATION, serviceDirectory, serviceSocket, redact } from './service-control.mjs'
 import { listenManagerControl } from './manager-control.mjs'
 import { attachManagerWebSocket } from './manager-websocket.mjs'
-import { startBotsGateway } from './lan-gateway.mjs'
 import { createServiceAdmission } from './service-admission.mjs'
 import { serviceNotification } from './service-notification.mjs'
 import { startupPluginResults } from './startup-plugins.mjs'
@@ -23,7 +21,6 @@ import { readLoginShellEnvironment } from './login-shell.mjs'
 import { updateProfilePlugins, validatePluginUpdates } from './profile-plugin-update.mjs'
 import { sameStationProcess, stationIdentity, stationDescendants, stationProcessTable } from './station-processes.mjs'
 import { readTunnelPreference, writeTunnelPreference } from './station-dot-tunnel-control.mjs'
-import { BOTS_PACKAGE, botsHome } from './bots-profile.mjs'
 import { readHostV8 } from './host-v8.mjs'
 
 async function health(host, timeout = 2000, profilePlugins = false) {
@@ -52,11 +49,10 @@ export async function waitForInitialHostHealth(host, deadline, isAlive, profileP
 
 /** The manager owns the official Host; GUI clients only send explicit management commands. */
 export async function serveManager({ dataRoot, resources, home, loginEnvironment = process.env, loginShells,
-  updatePlugins = updateProfilePlugins, stationOwned = false, sharedHome }) {
+  updatePlugins = updateProfilePlugins, stationOwned = false }) {
   const directory = serviceDirectory(dataRoot), socketPath = serviceSocket(dataRoot)
   const server = createServer()
   let child, receipt, injections, admission, starting, stopping, normalStop, stopOperation, failure = '', state = 'stopped', closing = false
-  let botsGateway, botsWeb
   let runningV8
   let controlId = 0, statusRevision = 0
   const dotTunnelPreference = join(dataRoot, 'global/.dsh-workflow/desktop/station-dot-tunnel-preference.json')
@@ -82,7 +78,6 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
     const paused = state === 'running' && stopOperation?.owned === child && admission?.locked
     return { protocol: SERVICE_PROTOCOL, managerGeneration: SERVICE_MANAGER_GENERATION, revision: ++statusRevision, service: {
       state, ready: state === 'running' && lastHealth.ready && !paused,
-      ...(botsGateway ? { botsPort: botsGateway.port, botsLan: Boolean(botsWeb.password) } : {}),
       instanceId: receipt?.lease ?? null, pid: child?.pid ?? null,
       runtimeVersion: receipt?.runtimeVersion ?? null,
       ...(state === 'running' && child && runningV8 ? { v8: runningV8 } : {}),
@@ -252,7 +247,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
     updates.publish()
     return { identityVerified, value: publicSnapshot() }
   }
-  const start = async (permissionMode = 'workspace-write', web = botsWeb) => {
+  const start = async (permissionMode = 'workspace-write') => {
     if (!['read-only', 'workspace-write', 'danger-full-access'].includes(permissionMode)) throw new Error('Invalid DSH permission mode')
     if (starting) return starting
     if (stopping) throw new Error('DSH 服务正在停止')
@@ -275,21 +270,16 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
         if (closing) throw new Error('DSH 服务管理进程正在退出')
         const profile = await prepareDesktopProfile({ resourcesRoot: resources, desktopRuntimeRoot: runtime,
           globalRoot: join(dataRoot, 'global'), home, permissionMode,
-          ...(sharedHome ? { sharedHome, sharedDataRoot: dirname(dataRoot) } : {}),
         })
         const executable = join(resources, 'node')
         const hostEnvironment = { ...environment, DSH_HOME: home, DSH_PERMISSION_MODE: permissionMode,
           PATH: `${join(resources, 'bin')}${delimiter}${resources}${delimiter}${environment.PATH ?? ''}` }
         delete hostEnvironment.ELECTRON_RUN_AS_NODE
-        const script = sharedHome ? fileURLToPath(new URL('./web-host.mjs', import.meta.url))
-          : join(resources, 'workflow/macos-launcher/runtime/web-host.mjs')
-        const v8 = await readHostV8(sharedHome ? dirname(dataRoot) : dataRoot, {
-          bots: Boolean(sharedHome), nodeOptions: hostEnvironment.NODE_OPTIONS, report: log,
-        })
+        const script = join(resources, 'workflow/macos-launcher/runtime/web-host.mjs')
+        const v8 = await readHostV8(dataRoot, { nodeOptions: hostEnvironment.NODE_OPTIONS, report: log })
         if (closing) throw new Error('DSH 服务管理进程正在退出')
         const owned = fork(script,
-          [resources, profile.profile, join(dataRoot, 'global/.dsh-workflow/desktop'), profile.overlay,
-            ...(sharedHome ? ['bots', ...profile.sharedPatches] : [])], {
+         [resources, profile.profile, join(dataRoot, 'global/.dsh-workflow/desktop'), profile.overlay], {
             execPath: executable,
             execArgv: ['--expose-internals', ...v8.args],
             cwd: profile.profile,
@@ -318,8 +308,6 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
           const observed = child === owned
           if (child === owned) { child = undefined; state = expected ? 'stopped' : 'failed' }
           updates.publish()
-          const previousGateway = botsGateway; botsGateway = undefined
-          void previousGateway?.close().catch(error => log(redact(error.message)))
           const previousAdmission = admission; admission = undefined
           void previousAdmission?.close().catch(error => log(redact(error.message)))
           failure = expected ? '' : `DSH 服务已退出（${signal || code}）。请检查日志后手动启动。`
@@ -349,9 +337,6 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
             throw new Error(`DSH readiness receipt does not identify the owned Host (${detail})`)
           }
           const health = await waitForInitialHostHealth(actual, deadline, () => child === owned && owned.exitCode === null && owned.signalCode === null, profile.profilePlugins)
-          if (sharedHome && !health.plugins?.some(row => row.moduleName === BOTS_PACKAGE && row.enabled === true && row.fiberPhase === 'active')) {
-            throw new Error(`${BOTS_PACKAGE} 未在 bots profile 成功加载，请查看服务日志。`)
-          }
           validatedReady = health.ready === true
           lastHealth = { ready: validatedReady, message: null }
           for (const result of await startupPluginResults({ resourcesRoot: resources, profile: profile.profile, entries: health.plugins,
@@ -361,18 +346,9 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
           if (child !== owned || owned.exitCode !== null || owned.signalCode !== null) throw new Error('DSH Host exited during readiness')
           const gatewayRequire = createRequire(createRequire(join(runtime, 'package.json')).resolve('@deepseek-ai/dsh-api-gateway/package.json'))
           const ws = gatewayRequire('ws')
-          // Cookies are scoped by hostname, not port. Keep the two login sessions independent.
-          const gate = await createServiceAdmission({ url: actual.url, WebSocket: ws, WebSocketServer: ws.WebSocketServer,
-            ...(sharedHome && !web ? { hostname: 'localhost' } : {}),
-          })
+         const gate = await createServiceAdmission({ url: actual.url, WebSocket: ws, WebSocketServer: ws.WebSocketServer })
           if (child !== owned) { await gate.close(); throw new Error('DSH Host exited during connection preparation') }
           admission = gate
-          if (sharedHome && web) {
-            const gateway = await startBotsGateway(web, gate)
-            if (child !== owned) { await gateway.close(); throw new Error('bots 服务已退出') }
-            botsWeb = web
-            botsGateway = gateway
-          }
           receipt = actual; injections = message.injections; state = 'running'
           runningV8 = v8.values
           currentPermissionMode = permissionMode
@@ -381,11 +357,6 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
           if (child === owned) {
             startupCleanup = true
             owned.kill('SIGTERM')
-            if (sharedHome) {
-              // A partially mounted Host can retain handles. Release it before another start.
-              const cleanup = setTimeout(() => { if (child === owned) owned.kill('SIGKILL') }, 5000).unref()
-              owned.once('close', () => clearTimeout(cleanup))
-            }
           }
           throw error
         } finally { clearTimeout(timeout) }
@@ -403,13 +374,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
       throw new Error('DSH 插件正在更新，请等待更新结束。')
     }
     let stopInspection, pluginUpdates, dotSetup
-    if (input.type === 'start-service') await start(input.permissionMode, input.botsWeb)
-    else if (sharedHome && input.type === 'set-bots-password') {
-      const password = input.botsWeb?.password
-      if (!password) throw new Error('内网密码不能为空')
-      botsGateway?.setPassword(password)
-      if (botsWeb?.password) botsWeb.password = password
-    }
+    if (input.type === 'start-service') await start(input.permissionMode)
     else if (input.type === 'set-dot-tunnel') {
       if (typeof input.enabled !== 'boolean') throw new Error('Station 隧道开关参数无效')
       if (starting || stopping || preparingStop) throw new Error('DSH 服务正在切换，请完成后再操作隧道。')
@@ -506,7 +471,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
         }
         updates.publish()
         try {
-          pluginUpdates = await updatePlugins({ resources, home, dataRoot, targets: input.targets, bots: Boolean(sharedHome) })
+          pluginUpdates = await updatePlugins({ resources, home, dataRoot, targets: input.targets })
         } catch (error) {
           pluginUpdates = input.targets.map(({ name, version }) => ({ name, version, status: 'failed', message: redact(error.message) }))
         }
@@ -519,7 +484,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
     }
     else if (['stop-service', 'restart-service'].includes(input.type)) {
       await stop(input)
-      if (input.type === 'restart-service') await start(input.permissionMode, input.botsWeb)
+      if (input.type === 'restart-service') await start(input.permissionMode)
     }
     else if (!['status', 'logs', 'connect-web', 'connect-desktop', 'desktop-session', 'desktop-drag'].includes(input.type)) {
       throw new Error('Unsupported DSH service command')
@@ -589,10 +554,8 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
 
 if (import.meta.main) {
   const [dataRoot, resources, home, ...flags] = process.argv.slice(2)
-  if (!dataRoot || !resources || !home) throw new Error('Missing DSH service paths')
-  const bots = flags.includes('--bots')
-  const manager = await serveManager({ dataRoot, resources, home: bots ? botsHome(dataRoot) : home,
-    sharedHome: bots ? home : undefined, stationOwned: flags.includes('--station-owned') })
+  if (!dataRoot || !resources || !home || flags.some(flag => flag !== '--station-owned')) throw new Error('Missing DSH service paths')
+  const manager = await serveManager({ dataRoot, resources, home, stationOwned: flags.includes('--station-owned') })
   if (manager) {
     let exiting = false
     const close = () => { if (!exiting) { exiting = true; void manager.close().catch(error => { console.error(redact(error.stack)); process.exitCode = 1 }) } }

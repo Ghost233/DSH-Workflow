@@ -2,7 +2,6 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { serviceDirectory, redact } from './service-control.mjs'
 import { webDirectory } from './web-control.mjs'
 import { sameStationProcess, stationManager, stationIdentity, stationProcessTable } from './station-processes.mjs'
-import { botsDataRoot } from './bots-profile.mjs'
 
 export const STATION_SHUTDOWN_MS = 10_000
 
@@ -18,8 +17,7 @@ export async function shutdownStation({ dataRoot, deadline = Date.now() + STATIO
     catch (error) { if (error.code !== 'ESRCH') report(error) }
   }
   const roles = [[serviceDirectory(dataRoot), 'service-manager.mjs', dataRoot],
-    [webDirectory(dataRoot), 'global-supervisor.mjs', dataRoot],
-    [serviceDirectory(botsDataRoot(dataRoot)), 'service-manager.mjs', botsDataRoot(dataRoot)]]
+    [webDirectory(dataRoot), 'global-supervisor.mjs', dataRoot]]
   progress('正在停止 Station 服务…')
   let readManagers = true
   for (;;) {

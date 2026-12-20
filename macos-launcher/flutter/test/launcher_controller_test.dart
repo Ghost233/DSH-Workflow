@@ -22,7 +22,6 @@ class FixtureNative extends NativeBridge {
     bool fullAccess,
     bool allowLanSettings, {
     required bool hideWindowOnStart,
-    required int botsPort,
   }) async {
     if (failPreferences) throw StateError('Preference storage refused');
     savedHideWindowOnStart = hideWindowOnStart;
@@ -125,7 +124,6 @@ Future<({LauncherController model, Directory root})> fixture({
       reason: 'The fixed Flutter test command runs from macos-launcher/flutter',
     );
     for (final name in [
-      'bots-profile.mjs',
       'global-supervisor.mjs',
       'launcher-events.mjs',
       'manager-control.mjs',
@@ -172,14 +170,14 @@ Future<int> responseCode(Uri url) async {
 }
 
 void main() {
-  test('the bots-only plugin update goes to the bots manager', () async {
+  test('plugin updates go to the daily service manager', () async {
     final f = await fixture();
     final script = File(f.model.script('service-cli.mjs'));
     await script.writeAsString(r"""
 let body = '';
 for await (const chunk of process.stdin) body += chunk;
 const { type, targets } = JSON.parse(body);
-if (process.argv[5] !== 'bots') throw new Error('Unexpected default profile command');
+if (process.argv.length !== 5) throw new Error('Unexpected profile argument');
 const service = { state: 'stopped', ready: false, observedAt: new Date().toISOString() };
 const value = { service, logs: [] };
 if (type === 'update-plugins') {
@@ -193,9 +191,8 @@ console.log(JSON.stringify({ ok: true, value }));
         .writeAsString('console.log(JSON.stringify({ rows: [] }));');
     f.model.plugins = [
       PluginRow({
-        'name': '@kadaliao/dsh-bots',
-        'source': 'bots 配置',
-        'profiles': ['bots'],
+        'name': 'plugin-fixture',
+        'source': 'DSH profile',
         'current': '0.24.2',
         'latest': '0.25.0',
         'status': 'installed',
@@ -203,9 +200,9 @@ console.log(JSON.stringify({ ok: true, value }));
       }),
     ];
 
-    await f.model.updatePlugins(name: '@kadaliao/dsh-bots');
+    await f.model.updatePlugins(name: 'plugin-fixture');
 
-    expect(f.model.pluginUpdateResults, ['@kadaliao/dsh-bots 0.25.0  已更新']);
+    expect(f.model.pluginUpdateResults, ['plugin-fixture 0.25.0  已更新']);
   });
 
   test('startup window preference migrates missing values and preserves storage failures', () async {

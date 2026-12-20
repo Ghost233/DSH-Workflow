@@ -39,14 +39,6 @@ enum _Option {
   String display(int value) => unit == '%' ? '$value%' : '$value $unit';
 }
 
-enum _Profile {
-  host('主 Host', 'host-v8.json'),
-  bots('Bots', 'bots-v8.json');
-
-  const _Profile(this.label, this.filename);
-  final String label, filename;
-}
-
 Map<_Option, int> _read(File file) {
   try {
     if (file.statSync().type != FileSystemEntityType.file) return {};
@@ -96,52 +88,37 @@ class V8SettingsTable extends StatefulWidget {
     super.key,
     required this.dataRoot,
     required this.hostRunning,
-    required this.botsRunning,
     required this.hostV8,
-    required this.botsV8,
   });
   final String dataRoot;
-  final bool? hostRunning, botsRunning;
-  final Map<String, int> hostV8, botsV8;
+  final bool? hostRunning;
+  final Map<String, int> hostV8;
 
   @override
   State<V8SettingsTable> createState() => _V8SettingsTableState();
 }
 
 class _V8SettingsTableState extends State<V8SettingsTable> {
-  _Profile _profile = _Profile.host;
   String? _message;
-  File _file(_Profile profile) =>
-      File('${widget.dataRoot}/${profile.filename}');
-  late final _saved = {
-    for (final profile in _Profile.values) profile: _read(_file(profile)),
-  };
+  File get _file => File('${widget.dataRoot}/host-v8.json');
+  late var _saved = _read(_file);
   late final _inputs = {
-    for (final profile in _Profile.values)
-      profile: {
-        for (final option in _Option.values)
-          option: TextEditingController(
-            text: _saved[profile]![option]?.toString(),
-          ),
-      },
+    for (final option in _Option.values)
+      option: TextEditingController(text: _saved[option]?.toString()),
   };
 
   @override
   void dispose() {
-    for (final inputs in _inputs.values) {
-      for (final input in inputs.values) {
-        input.dispose();
-      }
+    for (final input in _inputs.values) {
+      input.dispose();
     }
     super.dispose();
   }
 
-  Map<_Option, TextEditingController> get _currentInputs => _inputs[_profile]!;
-
   ({Map<_Option, int> values, Map<_Option, String> errors}) _validate() {
     final values = <_Option, int>{}, errors = <_Option, String>{};
     for (final option in _Option.values) {
-      final text = _currentInputs[option]!.text.trim();
+      final text = _inputs[option]!.text.trim();
       if (text.isEmpty) continue;
       final value = int.tryParse(text, radix: 10);
       final oldLimit = values[_Option.oldSpaceGiB] ?? _Option.oldSpaceGiB.base;
@@ -163,11 +140,11 @@ class _V8SettingsTableState extends State<V8SettingsTable> {
     if (draft.errors.isNotEmpty) return;
     String message;
     try {
-      _write(_file(_profile), draft.values);
-      _saved[_profile] = draft.values;
-      message = '${_profile.label} 已保存，下次启动或重启时生效。';
+      _write(_file, draft.values);
+      _saved = draft.values;
+      message = '主 Host 已保存，下次启动或重启时生效。';
     } on FileSystemException {
-      message = '无法保存 ${_profile.label} 的 V8 参数，请检查 Station 数据目录。';
+      message = '无法保存 主 Host 的 V8 参数，请检查 Station 数据目录。';
     }
     setState(() => _message = message);
   }
@@ -175,7 +152,7 @@ class _V8SettingsTableState extends State<V8SettingsTable> {
   void _restore() => setState(() {
     _message = '已填入默认值，点保存后写入。';
     for (final option in _Option.values) {
-      _currentInputs[option]!.text = option.base.toString();
+      _inputs[option]!.text = option.base.toString();
     }
   });
 
@@ -183,11 +160,9 @@ class _V8SettingsTableState extends State<V8SettingsTable> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final draft = _validate();
-    final saved = _saved[_profile]!;
-    final running = _profile == _Profile.host
-        ? widget.hostRunning
-        : widget.botsRunning;
-    final current = _profile == _Profile.host ? widget.hostV8 : widget.botsV8;
+    final saved = _saved;
+    final running = widget.hostRunning;
+    final current = widget.hostV8;
     final pending =
         running == true &&
         _Option.values.any((option) {
@@ -197,18 +172,6 @@ class _V8SettingsTableState extends State<V8SettingsTable> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SegmentedButton<_Profile>(
-          segments: [
-            for (final profile in _Profile.values)
-              ButtonSegment(value: profile, label: Text(profile.label)),
-          ],
-          selected: {_profile},
-          onSelectionChanged: (selected) => setState(() {
-            _profile = selected.single;
-            _message = null;
-          }),
-        ),
-        const SizedBox(height: 10),
         Text(pending ? '已保存配置有改动，重启后生效。新值留空使用默认值。' : '保存后下次启动或重启生效。新值留空使用默认值。'),
         const SizedBox(height: 8),
         Table(
@@ -272,11 +235,10 @@ class _V8SettingsTableState extends State<V8SettingsTable> {
                       vertical: 4,
                     ),
                     child: Semantics(
-                      label:
-                          '${_profile.label} ${option.label}新值（${option.unit}）',
+                      label: '主 Host ${option.label}新值（${option.unit}）',
                       child: TextField(
-                        key: ValueKey('${_profile.name}-${option.name}'),
-                        controller: _currentInputs[option],
+                        key: ValueKey('host-${option.name}'),
+                        controller: _inputs[option],
                         keyboardType: TextInputType.number,
                         onChanged: (_) => setState(() => _message = null),
                         decoration: InputDecoration(

@@ -3,7 +3,6 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { networkInterfaces } from 'node:os'
 
 const COOKIE_NAME = 'dsh-workflow-gate'
-const BOTS_COOKIE = 'dsh-workflow-bots-gate'
 const SETTINGS_WRITES = new Set(['/api/settings/update', '/api/settings/replace', '/api/settings/mutate',
   '/api/credentials/set', '/api/credentials/unset'])
 const MAX_BODY_BYTES = 16 * 1024
@@ -68,7 +67,7 @@ function upstreamHeaders(request, upstreamPort, backendCookie = '') {
   const headers = { ...request.headers, host: `127.0.0.1:${upstreamPort}` }
   if (headers.origin !== undefined) headers.origin = `http://127.0.0.1:${upstreamPort}`
   if (headers.cookie !== undefined) {
-    headers.cookie = headers.cookie.split(';').filter(part => ![COOKIE_NAME, BOTS_COOKIE].includes(part.trim().split('=', 1)[0])).join('; ')
+    headers.cookie = headers.cookie.split(';').filter(part => part.trim().split('=', 1)[0] !== COOKIE_NAME).join('; ')
   }
   if (backendCookie) {
     const names = new Set(backendCookie.split(';').map(part => part.trim().split('=', 1)[0]))
@@ -83,8 +82,7 @@ function upstreamHeaders(request, upstreamPort, backendCookie = '') {
 
 /** HTTP/WebSocket bridge with automatic loopback access and password-authenticated LAN access. */
 export async function startLanGateway({ port = 3081, host, upstreamPort, password, authenticatedUrl, sessions: sharedSessions,
-  allowLanSettings = false, available = () => true, bots = false }) {
-  const cookieName = bots ? BOTS_COOKIE : COOKIE_NAME
+  allowLanSettings = false, available = () => true }) {
   host ??= '0.0.0.0'
   if (host !== '0.0.0.0' && (!localAddresses().has(host) || host !== '127.0.0.1' && !isPrivateIPv4(host))) {
     throw new Error('LAN gateway must bind all IPv4 interfaces or an owned private IPv4 address')
@@ -140,7 +138,7 @@ export async function startLanGateway({ port = 3081, host, upstreamPort, passwor
       && request.headers['x-forwarded-proto'] === undefined
   }
   const sessionCookie = request => {
-    const key = cookieValue(request, cookieName)
+    const key = cookieValue(request, COOKIE_NAME)
     if (!key) return undefined
     const expiry = sessions.get(key)
     const cookie = backendCookies.get(key)
@@ -232,7 +230,7 @@ export async function startLanGateway({ port = 3081, host, upstreamPort, passwor
       sessions.set(session, Date.now() + SESSION_MS)
       backendCookies.set(session, backendCookie)
       response.writeHead(303, { ...secureHeaders('text/plain; charset=utf-8'),
-        'set-cookie': `${cookieName}=${session}; Max-Age=${SESSION_MS / 1000}; HttpOnly; SameSite=Strict; Path=/`,
+        'set-cookie': `${COOKIE_NAME}=${session}; Max-Age=${SESSION_MS / 1000}; HttpOnly; SameSite=Strict; Path=/`,
         location: '/' })
       response.end('redirecting\n')
       return
@@ -356,14 +354,4 @@ export async function startLanGateway({ port = 3081, host, upstreamPort, passwor
       }
     }),
   }
-}
-
-/** Keep the Host private. Only a configured Station password enables LAN access. */
-export async function startBotsGateway({ port, password, allowLanSettings }, admission) {
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 33080) throw new Error('bots 端口无效或与主 Web 冲突')
-  const url = new URL(admission.url)
-  url.hostname = '127.0.0.1'
-  return startLanGateway({ bots: true, port, upstreamPort: Number(url.port),
-    host: password ? '0.0.0.0' : '127.0.0.1', password: password || randomBytes(32).toString('hex'),
-    allowLanSettings, authenticatedUrl: () => url.href, available: () => !admission.locked })
 }

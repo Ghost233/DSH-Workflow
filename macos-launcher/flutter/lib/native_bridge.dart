@@ -9,7 +9,6 @@ class LauncherEnvironment {
       fullAccess = values['fullAccess'] as bool? ?? true,
       allowLanSettings = values['allowLanSettings'] as bool? ?? false,
       hideWindowOnStart = values['hideWindowOnStart'] as bool? ?? false,
-      botsPort = values['botsPort'] as int? ?? 33081,
       password = values['password'] as String?,
       testSocket = values['testSocket'] as String?,
       stationOwnsManagers = values['stationOwnsManagers'] == true,
@@ -29,7 +28,6 @@ class LauncherEnvironment {
   final bool fullAccess, allowLanSettings, hideWindowOnStart;
   final bool stationOwnsManagers;
   final bool desktopAvailable;
-  final int botsPort;
   final String? password, testSocket, testReleaseEndpoint;
 }
 
@@ -61,12 +59,10 @@ class NativeBridge {
     bool fullAccess,
     bool allowLanSettings, {
     required bool hideWindowOnStart,
-    required int botsPort,
   }) => channel.invokeMethod<void>('savePreferences', {
     'fullAccess': fullAccess,
     'allowLanSettings': allowLanSettings,
     'hideWindowOnStart': hideWindowOnStart,
-    'botsPort': botsPort,
   });
   Future<void> savePassword(String password) =>
       channel.invokeMethod<void>('savePassword', password);

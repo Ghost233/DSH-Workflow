@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url'
 import { privateDirectory, serviceDirectory, redact } from './service-control.mjs'
 import { webDirectory } from './web-control.mjs'
 import { shutdownStation } from './station-shutdown.mjs'
-import { botsDataRoot } from './bots-profile.mjs'
 
 const [dataRoot, resources, home] = process.argv.slice(2)
 const stationPid = process.ppid
@@ -16,17 +15,14 @@ let stopping = false
 
 const report = error => console.error(redact(error.message))
 const start = async role => {
-  const bots = role === 'bots'
   const service = role !== 'web'
-  const root = bots ? botsDataRoot(dataRoot) : dataRoot
-  if (bots) await privateDirectory(root)
-  const directory = service ? serviceDirectory(root) : webDirectory(root)
+  const directory = service ? serviceDirectory(dataRoot) : webDirectory(dataRoot)
   await privateDirectory(directory)
   const log = await open(join(directory, 'manager.log'), 'a', 0o600)
   try {
     if (stopping) return
     const script = fileURLToPath(new URL(service ? 'service-manager.mjs' : 'global-supervisor.mjs', import.meta.url))
-    const args = service ? [root, resources, home, '--station-owned', ...(bots ? ['--bots'] : [])] : [root]
+    const args = service ? [dataRoot, resources, home, '--station-owned'] : [dataRoot]
     const child = spawn(process.execPath, [script, ...args], {
       cwd: resources, stdio: ['ignore', log.fd, log.fd],
     })
@@ -41,7 +37,7 @@ reader.on('line', line => {
   if (stopping) return
   try {
     const { type } = JSON.parse(line)
-    if (['service', 'web', 'bots'].includes(type) && !managers.has(type)) {
+    if (['service', 'web'].includes(type) && !managers.has(type)) {
       const task = start(type).catch(report).finally(() => managers.delete(type))
       managers.set(type, task)
     }

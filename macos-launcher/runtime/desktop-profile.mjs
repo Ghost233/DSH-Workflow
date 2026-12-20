@@ -9,29 +9,27 @@ import { readPluginConfiguration, readStartupChecklist, assertProfilePluginVersi
 import { prepareStartupPlugins } from './startup-plugins.mjs'
 import { deployPluginPayload } from './plugin-payload.mjs'
 import { webProfileBundles } from './profile-templates.mjs'
-import { BOTS_PACKAGE, botsRuntimePatches, prepareBotsProfile } from './bots-profile.mjs'
 
 const BUNDLE = 'dsh-workflow-desktop'
 const TEAM = '@deepseek-ai/dsh-experimental-agent-team-profile'
 const TEAM_SERVICE = '@deepseek-ai/dsh-agent-team'
 
 /** Prepare Station's launch overlay for the DSH profile. */
-export async function prepareDesktopProfile({ resourcesRoot, desktopRuntimeRoot, globalRoot, home, permissionMode, sharedHome, sharedDataRoot }) {
+export async function prepareDesktopProfile({ resourcesRoot, desktopRuntimeRoot, globalRoot, home, permissionMode }) {
   const workflow = join(resourcesRoot, 'workflow')
   const anchor = join(desktopRuntimeRoot, 'node_modules/@deepseek-ai/dsh/package.json')
   const require = createRequire(anchor)
   const boot = require('@deepseek-ai/dsh-app-boot')
   const runtime = JSON.parse(await readFile(anchor, 'utf8'))
-  const profile = join(sharedHome ?? home, 'profiles/desktop')
+  const profile = join(home, 'profiles/desktop')
   const directory = join(globalRoot, '.dsh-workflow/desktop-bundle')
   const stampPath = join(directory, 'integration.json')
   const pluginConfig = await readPluginConfiguration(resourcesRoot)
   const profilePlugins = pluginConfig?.npmStartup === 'profile'
   const dataRoot = dirname(globalRoot)
-  const startupChecklist = await readStartupChecklist(sharedDataRoot ?? dataRoot, pluginConfig, resourcesRoot)
+  const startupChecklist = await readStartupChecklist(dataRoot, pluginConfig, resourcesRoot)
   const manifestPath = join(profile, 'package.json')
-  if (sharedHome && !existsSync(manifestPath)) throw new Error('请先启动一次日常 DSH 服务以初始化共享配置。')
-  if (!sharedHome && !existsSync(manifestPath)) {
+  if (!existsSync(manifestPath)) {
     await mkdir(profile, { recursive: true })
     const web = join(home, 'profiles/web')
     if (existsSync(join(web, 'package.json'))) {
@@ -44,28 +42,23 @@ export async function prepareDesktopProfile({ resourcesRoot, desktopRuntimeRoot,
     } else boot.initProfile(profile, webProfileBundles(require, boot))
   }
   await assertRequiredProfilePlugins(profile, startupChecklist, resourcesRoot, dataRoot)
-  let deployment
-  if (!sharedHome) {
-    await retireStationLinks(profile, require)
-    const previousIntegration = await readFile(stampPath, 'utf8').catch(error => {
-      if (error.code !== 'ENOENT') throw error
-      return '{}'
-    })
-    await migrateProjectEntryNames({ profile: { dir: profile, patchPath: join(profile, 'cordis.patch.yml') },
-      anchor, projectRoot: workflow, previousProjectRoot: JSON.parse(previousIntegration).workflow })
-    deployment = await deployPluginPayload({ resourcesRoot, profile })
-    if (deployment?.changed) process.stderr.write(`[project-plugins] 已从应用交付目录部署固定插件，原配置与包链接备份：${deployment.backup}\n`)
-  }
+  await retireStationLinks(profile, require)
+  const previousIntegration = await readFile(stampPath, 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return '{}'
+  })
+  await migrateProjectEntryNames({ profile: { dir: profile, patchPath: join(profile, 'cordis.patch.yml') },
+    anchor, projectRoot: workflow, previousProjectRoot: JSON.parse(previousIntegration).workflow })
+  const deployment = await deployPluginPayload({ resourcesRoot, profile })
+  if (deployment?.changed) process.stderr.write(`[project-plugins] 已从应用交付目录部署固定插件，原配置与包链接备份：${deployment.backup}\n`)
   if (pluginConfig) {
     try { await assertProfilePluginVersions(profile, pluginConfig) }
     catch (error) { process.stderr.write(`[project-plugins] ${error.message}\n`) }
   }
-  const bots = sharedHome && await prepareBotsProfile({ home, sharedHome, sharedProfile: profile,
-    manifest: JSON.parse(await readFile(manifestPath, 'utf8')), registry: pluginConfig?.registry })
-  const resolved = boot.loadProfileDirectory('dsh', bots ? bots.profile : profile, anchor)
-  const userPatches = bots ? bots.sharedPatches.flatMap(path => boot.loadOverlayPatches('dsh', path)) : resolved.patches
+  const resolved = boot.loadProfileDirectory('dsh', profile, anchor)
+  const userPatches = resolved.patches
   const flatten = rows => rows.flatMap(row => [row, ...(row.group && Array.isArray(row.config) ? flatten(row.config) : [])])
-  const base = resolved.layers.filter(layer => layer.packageName !== BUNDLE && layer.packageName !== BOTS_PACKAGE)
+  const base = resolved.layers.filter(layer => layer.packageName !== BUNDLE)
   const builtInTeam = flatten(boot.composeEntries(base.filter(layer => layer.packageName !== TEAM).map(layer => layer.patches)))
     .some(row => row.name === TEAM_SERVICE)
   const layers = base.filter(layer => !builtInTeam || layer.packageName !== TEAM).map(layer => layer.patches)
@@ -80,26 +73,16 @@ export async function prepareDesktopProfile({ resourcesRoot, desktopRuntimeRoot,
   const billionContextDelivered = profilePlugins || Boolean(deployment
     && pluginConfig?.plugins.some(row => row.package === 'billion-context' && row.startup === true)
     && !startup.skipped.some(row => row.package === 'billion-context'))
-  const allowPackageManagement = profilePlugins && !bots
-  const launch = composeDshLaunch(entries, { projectRoot: workflow, billionContextDelivered, profilePlugins: allowPackageManagement })
+  const launch = composeDshLaunch(entries, { projectRoot: workflow, billionContextDelivered, profilePlugins })
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
   const bundles = manifest.dsh.profile.bundles.filter(name => name !== BUNDLE && (!builtInTeam || name !== TEAM))
-  if (!sharedHome && JSON.stringify(bundles) !== JSON.stringify(manifest.dsh.profile.bundles)) {
+  if (JSON.stringify(bundles) !== JSON.stringify(manifest.dsh.profile.bundles)) {
     manifest.dsh.profile.bundles = bundles
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })
   }
   // Compose from the existing profile before adding our own rows, so preparation is idempotent.
   const patches = [...startupPatches, ...launch]
   const mountedEntries = flatten(entries)
-  if (bots) {
-    patches.push(...botsRuntimePatches(mountedEntries, sharedHome))
-    if (builtInTeam && resolved.layers.some(layer => layer.packageName === TEAM)) {
-      const projection = join(bots.profile, 'package.json')
-      const projected = JSON.parse(await readFile(projection, 'utf8'))
-      projected.dsh.profile.bundles = projected.dsh.profile.bundles.filter(name => name !== TEAM)
-      await writeFile(projection, JSON.stringify(projected, null, 2) + '\n', { mode: 0o600 })
-    }
-  }
   for (const row of mountedEntries) {
     if (permissionMode && row.name === '@deepseek-ai/dsh-sandbox-policy' && row.disabled !== true) {
       patches.push({ id: row.id, config: { ...structuredClone(row.config ?? {}), mode: permissionMode } })
@@ -115,8 +98,7 @@ export async function prepareDesktopProfile({ resourcesRoot, desktopRuntimeRoot,
   await writeFile(overlay, JSON.stringify(patches, null, 2) + '\n', { mode: 0o600 })
   await writeFile(stampPath, JSON.stringify({ integrationVersion: 6, workflow, globalRoot, runtimeVersion: runtime.version,
     profilePlugins }) + '\n', { mode: 0o600 })
-  return { profile: bots ? bots.profile : profile, sharedPatches: bots ? bots.sharedPatches : [],
-    bundle: directory, overlay, version: runtime.version, startup: startup.skipped, startupChecklist, profilePlugins: allowPackageManagement }
+  return { profile, bundle: directory, overlay, version: runtime.version, startup: startup.skipped, startupChecklist, profilePlugins }
 }
 
 async function retireStationLinks(profile, require) {

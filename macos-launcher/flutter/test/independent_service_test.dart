@@ -29,7 +29,6 @@ class ServiceNative extends NativeBridge {
     bool access,
     bool lan, {
     required bool hideWindowOnStart,
-    required int botsPort,
   }) async {
     fullAccess = access;
   }

@@ -7,14 +7,12 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets(
-    'V8 form distinguishes running values, drafts and saved profiles',
+    'V8 form distinguishes running values, drafts and saved settings',
     (tester) async {
       final root = Directory.current.createTempSync('.v8-settings-test-');
       addTearDown(() => root.deleteSync(recursive: true));
       final host = File('${root.path}/host-v8.json')
         ..writeAsStringSync('{"oldSpaceGiB":20,"semiSpaceMiB":128}');
-      final bots = File('${root.path}/bots-v8.json')
-        ..writeAsStringSync('{"poolSize":3}');
       final view = MaterialApp(
         home: Scaffold(
           body: MediaQuery(
@@ -25,13 +23,11 @@ void main() {
                 child: V8SettingsTable(
                   dataRoot: root.path,
                   hostRunning: true,
-                  botsRunning: false,
                   hostV8: const {
                     'oldSpaceGiB': 16,
                     'semiSpaceMiB': 0,
                     'poolSize': 4,
                   },
-                  botsV8: const {},
                 ),
               ),
             ),
@@ -59,20 +55,6 @@ void main() {
       await tester.pump();
       expect(tester.widget<FilledButton>(save).onPressed, isNull);
       expect(jsonDecode(host.readAsStringSync())['oldSpaceGiB'], 20);
-      await tap(find.text('Bots'));
-      expect(find.text('未运行'), findsNWidgets(7));
-      expect(input('bots-poolSize'), '3');
-      await tester.enterText(field('bots-stackTraceLimit'), '0');
-      await tester.pump();
-      await tap(save);
-      expect(jsonDecode(bots.readAsStringSync()), {
-        'poolSize': 3,
-        'stackTraceLimit': 0,
-      });
-      await tap(find.text('主 Host'));
-      expect(input('host-oldSpaceGiB'), '24');
-      expect(input('host-initialOldSpaceMiB'), '24577');
-      expect(jsonDecode(host.readAsStringSync())['oldSpaceGiB'], 20);
       await tap(find.text('恢复默认'));
       expect(input('host-oldSpaceGiB'), '16');
       expect(input('host-semiSpaceMiB'), '0');
@@ -81,7 +63,6 @@ void main() {
       expect(jsonDecode(host.readAsStringSync())['semiSpaceMiB'], 128);
       await tap(save);
       expect(jsonDecode(host.readAsStringSync()), isEmpty);
-      expect(jsonDecode(bots.readAsStringSync())['stackTraceLimit'], 0);
       await tester.pumpWidget(const SizedBox());
       await tester.pumpWidget(view);
       expect(input('host-oldSpaceGiB'), isEmpty);

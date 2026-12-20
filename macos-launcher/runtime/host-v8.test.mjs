@@ -16,24 +16,23 @@ async function fixture(t) {
   return root
 }
 
-test('V8 configuration is reread per launch and isolated by profile', async t => {
+test('V8 configuration is reread per launch', async t => {
   const root = await fixture(t)
-  const host = join(root, 'host-v8.json'), bots = join(root, 'bots-v8.json')
+  const host = join(root, 'host-v8.json')
   assert.deepEqual(await readHostV8(root), { args: ['--max-old-space-size=16384'], values: defaults })
   await writeFile(host, JSON.stringify({ oldSpaceGiB: 20, semiSpaceMiB: 128, poolSize: null }))
-  const botsValues = { oldSpaceGiB: 8, semiSpaceMiB: 16, poolSize: 18, initialOldSpaceMiB: 1024,
+  const configuredValues = { oldSpaceGiB: 8, semiSpaceMiB: 16, poolSize: 18, initialOldSpaceMiB: 1024,
     heapGrowingPercent: 25, stackTraceLimit: 0, concurrentMarkingWorkers: 0 }
-  await writeFile(bots, JSON.stringify(botsValues))
   assert.deepEqual((await readHostV8(root)).args, ['--max-old-space-size=20480', '--max-semi-space-size=128'])
-  const botConfig = await readHostV8(root, { bots: true })
-  assert.deepEqual(botConfig.values, botsValues)
-  assert.deepEqual(botConfig.args, ['--max-old-space-size=8192', '--max-semi-space-size=16', '--v8-pool-size=18',
+  await writeFile(host, JSON.stringify(configuredValues))
+  const hostConfig = await readHostV8(root)
+  assert.deepEqual(hostConfig.values, configuredValues)
+  assert.deepEqual(hostConfig.args, ['--max-old-space-size=8192', '--max-semi-space-size=16', '--v8-pool-size=18',
     '--initial-old-space-size=1024', '--heap-growing-percent=25', '--stack-trace-limit=0', '--concurrent-marking-max-worker-num=0'])
-  const { stdout } = await exec(process.execPath, [...botConfig.args, '-e', 'process.stdout.write(JSON.stringify([process.execArgv.slice(0, -2), Error.stackTraceLimit]))'])
-  assert.deepEqual(JSON.parse(stdout), [botConfig.args, 0])
+  const { stdout } = await exec(process.execPath, [...hostConfig.args, '-e', 'process.stdout.write(JSON.stringify([process.execArgv.slice(0, -2), Error.stackTraceLimit]))'])
+  assert.deepEqual(JSON.parse(stdout), [hostConfig.args, 0])
   await writeFile(host, JSON.stringify({ oldSpaceGiB: 32, semiSpaceMiB: 0, initialOldSpaceMiB: 0, heapGrowingPercent: 0 }))
   assert.deepEqual(await readHostV8(root), { args: ['--max-old-space-size=32768'], values: { ...defaults, oldSpaceGiB: 32 } })
-  assert.deepEqual(await readHostV8(root, { bots: true }), botConfig)
 })
 
 test('invalid fields and malformed JSON fall back without forwarding arbitrary switches', async t => {

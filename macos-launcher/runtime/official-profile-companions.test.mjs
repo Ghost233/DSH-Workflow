@@ -52,7 +52,7 @@ test('offers only verified Host-matching updates for the two profile companions'
   assert.deepEqual(seen.sort(), [feishu, sidechat].sort())
   assert.equal(byName[feishu].updatable, true)
   assert.equal(byName[feishu].latest, target)
-  assert.deepEqual(byName[feishu].profiles, ['default'])
+
   assert.equal(byName[sidechat].updatable, false)
   assert.equal(byName[sidechat].latestStatus, 'unavailable')
   assert.equal(byName[unrelated].updatable, false)

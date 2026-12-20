@@ -141,7 +141,6 @@ class LauncherPage extends StatefulWidget {
 class _LauncherPageState extends State<LauncherPage> {
   int _page = 0;
   final _password = TextEditingController();
-  late final _botsPort = TextEditingController(text: model.botsPort.toString());
   late final AppLifecycleListener _lifecycle;
   LauncherController get model => widget.controller;
   @override
@@ -157,21 +156,16 @@ class _LauncherPageState extends State<LauncherPage> {
     state == AppLifecycleState.resumed || state == AppLifecycleState.inactive,
   );
 
-  Future<bool> _confirmServiceStop(
-    ServiceStopInspection inspection, {
-    bool bots = false,
-  }) async {
+  Future<bool> _confirmServiceStop(ServiceStopInspection inspection) async {
     await model.showWindow();
     if (!mounted) return false;
     final verb = inspection.action == 'restart' ? '重启' : '停止';
-    final updating = !bots && model.updatingPlugins;
+    final updating = model.updatingPlugins;
     return await showDialog<bool>(
           context: context,
           barrierDismissible: false,
           builder: (context) => AlertDialog(
-            title: Text(
-              updating ? '更新插件并重启 DSH' : '$verb ${bots ? 'bots' : 'DSH 服务'}',
-            ),
+            title: Text(updating ? '更新插件并重启 DSH' : '$verb DSH 服务'),
             content: Text(
               inspection.unknown
                   ? '任务状态未知，$verb可能中断未完成的工作。'
@@ -200,7 +194,6 @@ class _LauncherPageState extends State<LauncherPage> {
       model.confirmServiceStop = null;
     }
     _password.dispose();
-    _botsPort.dispose();
     super.dispose();
   }
 
@@ -393,9 +386,7 @@ class _LauncherPageState extends State<LauncherPage> {
         V8SettingsTable(
           dataRoot: model.environment.dataRoot,
           hostRunning: _v8Running(model.serviceSnapshot.state),
-          botsRunning: _v8Running(model.botsSnapshot.state),
           hostV8: model.hostV8,
-          botsV8: model.botsV8,
         ),
       ]),
     ],
@@ -478,62 +469,6 @@ class _LauncherPageState extends State<LauncherPage> {
           ],
         ),
       ]),
-      _section('bots', [
-        Text(
-          '状态：${model.changingBots ? '正在处理' : _stateName(model.botsSnapshot.state)}',
-        ),
-        if (model.botsSnapshot.message case final message?
-            when message.isNotEmpty)
-          SelectableText(message),
-        if (model.activeBotsPort case final port?) ...[
-          TextButton(
-            onPressed: model.botsSnapshot.ready == true && !model.changingBots
-                ? () => unawaited(
-                    _act(() => model.native.openUrl('http://127.0.0.1:$port/')),
-                  )
-                : null,
-            child: Text('打开 bots · http://127.0.0.1:$port/'),
-          ),
-          if (!model.botsLan) const Text('仅本机访问。设置内网密码并重启 bots 后可从内网访问。'),
-        ],
-        Text(
-          '启动端口 ${model.botsPort} · 在「访问与权限」修改${model.activeBotsPort != null && model.activeBotsPort != model.botsPort ? '，重启 bots 后生效' : ''}',
-        ),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            _button(
-              '启动 bots',
-              model.startBots,
-              enabled:
-                  !model.changingBots &&
-                  !model.exiting &&
-                  ![
-                    ServiceState.running,
-                    ServiceState.starting,
-                  ].contains(model.botsSnapshot.state),
-            ),
-            for (final restart in [false, true])
-              _button(
-                restart ? '重启 bots' : '停止 bots',
-                () => model.stopBots(
-                  (inspection) => _confirmServiceStop(inspection, bots: true),
-                  restart: restart,
-                ),
-                enabled:
-                    !model.changingBots &&
-                    !model.exiting &&
-                    model.botsSnapshot.state == ServiceState.running,
-              ),
-            _button(
-              '刷新 bots 状态',
-              model.refreshBots,
-              enabled: !model.changingBots && !model.exiting,
-            ),
-          ],
-        ),
-      ]),
       _section('客户端入口', [
         Text('应用版本 ${model.environment.appVersion}'),
         const Text('项目目录在 DSH 内选择。'),
@@ -557,7 +492,7 @@ class _LauncherPageState extends State<LauncherPage> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('允许局域网修改 DSH 设置'),
-          subtitle: const Text('已认证客户端可修改模型 API Key 等设置；重连 Web 或重启 bots 后生效。'),
+          subtitle: const Text('已认证客户端可修改模型 API Key 等设置；重连 Web 后生效。'),
           value: model.allowLanSettings,
           onChanged: (value) => unawaited(
             _act(() => model.savePreferences(model.fullAccess, value)),
@@ -583,29 +518,6 @@ class _LauncherPageState extends State<LauncherPage> {
           ],
         ),
         const Text('主 Web 监听所有 IPv4 网卡，端口 33080。'),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _botsPort,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'bots 启动端口',
-                  helperText: '默认 33081，保存后下次启动 bots 生效',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            _button('保存端口', () async {
-              await model.saveBotsPort(_botsPort.text);
-              if (!mounted) return;
-              _botsPort.text = model.botsPort.toString();
-              ScaffoldMessenger.of(context)
-                  .showSnackBar(const SnackBar(content: Text('bots 端口已保存')));
-            }),
-          ],
-        ),
         if (model.webUrl != null) SelectableText('本机入口：${model.webUrl}'),
         for (final url in model.lanUrls) SelectableText('内网入口：$url'),
       ]),
@@ -699,17 +611,7 @@ class _LauncherPageState extends State<LauncherPage> {
                             mainAxisAlignment: MainAxisAlignment.center,
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(row.name),
-                                  for (final profile in row.profiles)
-                                    Padding(
-                                      padding: const EdgeInsets.only(left: 6),
-                                      child: _profileTag(profile),
-                                    ),
-                                ],
-                              ),
+                              Text(row.name),
                               Text(
                                 row.source,
                                 style: Theme.of(context).textTheme.bodySmall,
@@ -841,32 +743,6 @@ class _LauncherPageState extends State<LauncherPage> {
         () => model.bindGithubPlugin(row.name, saved.$1, standardTag: saved.$2),
       );
     }
-  }
-
-  Widget _profileTag(String profile) {
-    final theme = Theme.of(context);
-    final bots = profile == 'bots';
-    return Semantics(
-      label: 'Profile $profile',
-      excludeSemantics: true,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        decoration: BoxDecoration(
-          color: bots
-              ? theme.colorScheme.tertiaryContainer
-              : theme.colorScheme.secondaryContainer,
-          borderRadius: BorderRadius.circular(4),
-        ),
-        child: Text(
-          profile,
-          style: theme.textTheme.labelSmall?.copyWith(
-            color: bots
-                ? theme.colorScheme.onTertiaryContainer
-                : theme.colorScheme.onSecondaryContainer,
-          ),
-        ),
-      ),
-    );
   }
 
   Future<void> _showPluginUpdateResults() => showDialog<void>(
