@@ -11,7 +11,7 @@ import { readGitHubPluginCatalog } from './github-release-plugins.mjs'
 const run = promisify(execFile)
 export const bindableName = name => typeof name === 'string' && name.length <= 214
   && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name)
-  && !name.startsWith('@deepseek-ai/dsh-') && !['dsh-station-bridge', 'dsh-live-compact'].includes(name)
+  && !name.startsWith('@deepseek-ai/dsh-') && !['dsh-station-bridge'].includes(name)
 const validRepository = repository => typeof repository === 'string'
   && /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/i.test(repository)
   && !['.', '..'].includes(repository.split('/')[1])
