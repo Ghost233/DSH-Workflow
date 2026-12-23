@@ -8,7 +8,7 @@ import { SERVICE_MANAGER_GENERATION, serviceRequest, serviceSocket, serviceDirec
 async function ensureServiceManager({ dataRoot, resources, home, requestType }) {
   const socket = serviceSocket(dataRoot)
   const usable = status => {
-    if (['start-service', 'update-plugins', 'set-dot-tunnel'].includes(requestType) && status.managerGeneration !== SERVICE_MANAGER_GENERATION) {
+    if (['start-service', 'set-dot-tunnel', 'plugin-status', 'start-plugin-download', 'cancel-plugin-download', 'plugin-action', 'restart-pending-plugins'].includes(requestType) && status.managerGeneration !== SERVICE_MANAGER_GENERATION) {
       throw new Error('检测到旧版后台管理器，已保留现有服务与任务。请先保存工作，从菜单栏选择“退出 Station 并停止全部服务”，再重新打开 Station。')
     }
     return { socket }
@@ -55,7 +55,7 @@ if (import.meta.main) {
     if (request.type === 'connect-web') {
       request.runtimeVersion = JSON.parse(await readFile(join(resources, 'workflow/dsh-runtime.json'), 'utf8')).version
     }
-    const manager = ['start-service', 'authorize-notifications', 'update-plugins', 'set-dot-tunnel'].includes(request.type)
+    const manager = ['start-service', 'authorize-notifications', 'set-dot-tunnel', 'plugin-status', 'start-plugin-download', 'cancel-plugin-download', 'plugin-action', 'restart-pending-plugins'].includes(request.type)
       ? await ensureServiceManager({ dataRoot, resources, home, requestType: request.type })
       : { socket: serviceSocket(dataRoot) }
     if (['inspect-stop', 'stop-service', 'restart-service'].includes(request.type)) {
@@ -65,7 +65,7 @@ if (import.meta.main) {
       }
     }
     let value
-    const timeout = request.type === 'update-plugins' ? 0
+    const timeout = ['plugin-action', 'restart-pending-plugins'].includes(request.type) ? 0
       : request.type === 'restart-service' ? 55_000
       : ['restart-dot-tunnel', 'configure-dot-tunnel', 'dot-setup-preview'].includes(request.type) ? 15_000 : undefined
     try {

@@ -17,9 +17,28 @@ Map<String, Object?> objectValue(Object? value) {
   return value.cast<String, Object?>();
 }
 
+class PluginDownload {
+  PluginDownload(Map<String, Object?> value)
+    : phase = value['phase'] as String? ?? 'failed',
+      received = (value['received'] as num?)?.toInt() ?? 0,
+      total = (value['total'] as num?)?.toInt(),
+      percent = (value['percent'] as num?)?.toDouble(),
+      error = value['error'] as String?,
+      code = value['code'] as String?,
+      version = value['version'] as String? ?? '';
+  final String phase, version;
+  final int received;
+  final int? total;
+  final double? percent;
+  final String? error, code;
+  bool get active =>
+      phase == 'preparing' || phase == 'downloading' || phase == 'verifying';
+}
+
 class PluginRow {
   PluginRow(Map<String, Object?> value)
-    : name = value['name'] as String,
+    : raw = Map.unmodifiable(value),
+      name = value['name'] as String,
       source = value['source'] as String,
       current = value['current'] as String?,
       latest = value['latest'] as String?,
@@ -32,7 +51,18 @@ class PluginRow {
       githubRepository = value['githubRepository'] as String?,
       githubTagPrefix = value['githubTagPrefix'] as String?,
       githubBindable = value['githubBindable'] == true,
-      updatable = value['updatable'] as bool? ?? false;
+      updatable = value['updatable'] as bool? ?? false,
+      managed = value['managed'] == true,
+      enabled = value['enabled'] == true,
+      pending = value['pending'] == true,
+      stagedVersion = value['stagedVersion'] as String?,
+      action = const {'enable', 'restart', 'disable'}.contains(value['action'])
+          ? value['action'] as String
+          : null,
+      downloadAvailable = value['downloadAvailable'] == true,
+      download = value['download'] is Map
+          ? PluginDownload(objectValue(value['download']))
+          : null;
   final String name, source, status;
   final String? current,
       latest,
@@ -42,6 +72,119 @@ class PluginRow {
       note;
   final String? githubRepository, githubTagPrefix;
   final bool updatable, latestUnavailable, githubBindable;
+  final bool managed, enabled, pending, downloadAvailable;
+  final String? stagedVersion, action;
+  final PluginDownload? download;
+  final Map<String, Object?> raw;
+}
+
+String formatPluginBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  var value = bytes / 1024;
+  var unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return '${value.toStringAsFixed(value >= 10 ? 1 : 2)} ${units[unit]}';
+}
+
+String pluginDownloadStageLabel(String phase) => switch (phase) {
+  'preparing' => '准备下载',
+  'downloading' => '正在下载',
+  'verifying' => '正在校验',
+  'ready' => '已暂存',
+  'cancelled' => '已取消',
+  'failed' => '下载失败',
+  _ => '下载状态未知',
+};
+
+String pluginDownloadProgress(PluginDownload download) {
+  final stage = pluginDownloadStageLabel(download.phase);
+  final received = formatPluginBytes(download.received);
+  final total = download.total;
+  if (total == null || total <= 0) {
+    return '$stage · 已收 $received（总长未知）';
+  }
+  final ratio = download.percent != null
+      ? download.percent! / 100
+      : download.received / total;
+  final percent = (ratio.clamp(0.0, 1.0) * 100).round();
+  return '$stage $percent% · $received / ${formatPluginBytes(total)}';
+}
+
+/// Server drive lifecycle. The fallback keeps older snapshots usable.
+String? pluginLifecycleAction(PluginRow row) {
+  if (row.action != null) return row.action;
+  if (!row.managed) return null;
+  if (!row.enabled) return 'enable';
+  if (row.pending) return 'restart';
+  return 'disable';
+}
+
+String pluginActionLabel(String action) => switch (action) {
+  'enable' => '开启',
+  'restart' => '重启',
+  'disable' => '关闭',
+  _ => '不可操作',
+};
+
+String pluginErrorText(Object failure) =>
+    failure.toString().replaceFirst(RegExp(r'^(Bad state|Exception): '), '');
+
+bool canRetryPluginDownload(PluginRow row) {
+  final phase = row.download?.phase;
+  return row.latest != null &&
+      (row.downloadAvailable || phase == 'failed' || phase == 'cancelled');
+}
+
+/// Static rows describe their install origin in prose (for example
+/// `GitHub Release · owner/repo`); manager download targets only accept the
+/// protocol kind, never that display label.
+String pluginDownloadTargetSource(String sourceLabel) {
+  final label = sourceLabel.trim().toLowerCase();
+  return label == 'github' || label.startsWith('github release')
+      ? 'github'
+      : 'npm';
+}
+
+int pendingRestartCountFor(Iterable<PluginRow> rows) =>
+    rows.where((row) => row.managed && row.enabled && row.pending).length;
+
+List<PluginRow> mergePluginRows(
+  List<PluginRow> staticRows,
+  List<PluginRow> managerRows,
+) {
+  final merged = <String, PluginRow>{
+    for (final row in managerRows) row.name: row,
+  };
+  for (final row in staticRows) {
+    final manager = merged[row.name];
+    if (manager == null) {
+      merged[row.name] = row;
+      continue;
+    }
+    // Manager owns lifecycle, staging and download state; static metadata fills
+    // descriptive fields the manager row leaves empty.
+    const authoritative = {
+      'managed',
+      'enabled',
+      'pending',
+      'stagedVersion',
+      'action',
+      'download',
+      'downloadAvailable',
+    };
+    final combined = <String, Object?>{...row.raw};
+    for (final entry in manager.raw.entries) {
+      if (entry.value != null || authoritative.contains(entry.key)) {
+        combined[entry.key] = entry.value;
+      }
+    }
+    merged[row.name] = PluginRow(combined);
+  }
+  return merged.values.toList();
 }
 
 class LauncherController extends ChangeNotifier implements LauncherActions {
@@ -83,9 +226,26 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   };
 
   bool checkingUpdates = false, checkingPlugins = false;
-  bool updatingPlugins = false;
-  List<String> pluginUpdateResults = [];
+  bool _pluginsBusySnapshot = false, _localPluginBusy = false;
+  String? _pluginsApplyingSnapshot;
+  final Set<String> _localApplyingPlugins = {},
+      _startingDownloads = {},
+      _cancellingDownloads = {};
+  bool get pluginsBusy => _pluginsBusySnapshot || _localPluginBusy;
+  String? get pluginsApplying =>
+      _pluginsApplyingSnapshot ??
+      (_localApplyingPlugins.isNotEmpty ? _localApplyingPlugins.first : null);
   List<PluginRow> plugins = [];
+  bool pluginOperationInProgress(String name) =>
+      pluginsBusy ||
+      pluginsApplying == name ||
+      _localApplyingPlugins.contains(name) ||
+      _startingDownloads.contains(name) ||
+      _cancellingDownloads.contains(name);
+  bool pluginDownloadStarting(String name) => _startingDownloads.contains(name);
+  bool pluginDownloadCancelling(String name) =>
+      _cancellingDownloads.contains(name);
+  int get pendingRestartCount => pendingRestartCountFor(plugins);
   AppUpdate? update;
   Uri? webUrl;
   List<String> lanUrls = [];
@@ -289,9 +449,13 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   }) async {
     if (const {
       'start-service',
-      'update-plugins',
       'authorize-notifications',
       'set-dot-tunnel',
+      'plugin-status',
+      'start-plugin-download',
+      'cancel-plugin-download',
+      'plugin-action',
+      'restart-pending-plugins',
     }.contains(type)) {
       await _ensureStationManager('service');
     }
@@ -328,6 +492,26 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   }
 
   void _setServiceSnapshot(Map<String, Object?> value) {
+    final pluginSnapshot = value['plugins'];
+    if (pluginSnapshot is Map) {
+      final rows = pluginSnapshot['rows'];
+      if (rows is List) {
+        final next = rows.map((row) => PluginRow(objectValue(row))).toList();
+        _pluginsBusySnapshot = pluginSnapshot['busy'] == true;
+        _pluginsApplyingSnapshot = pluginSnapshot['applying'] as String?;
+        for (final row in next) {
+          final download = row.download;
+          if (download != null &&
+              (download.active || download.phase == 'ready')) {
+            _startingDownloads.remove(row.name);
+          }
+          if (download == null || !download.active) {
+            _cancellingDownloads.remove(row.name);
+          }
+        }
+        plugins = next;
+      }
+    }
     final service = objectValue(value['service']);
     _service = ServiceStatus.fromJson(service);
     _hostV8 = _readV8(service['v8']);
@@ -378,7 +562,6 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
 
   Future<void> _startService() async {
     if (_closed || exiting) throw StateError('启动器正在退出');
-    if (updatingPlugins) throw StateError('DSH 插件正在更新');
     _service = ServiceStatus(state: ServiceState.starting, ready: false);
     notifyListeners();
     try {
@@ -409,47 +592,22 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     await _changeService('restart');
   }
 
-  Future<Map<String, Object?>?> _changeService(
-    String action, {
-    List<Map<String, String>>? targets,
-  }) async {
+  Future<Map<String, Object?>?> _changeService(String action) async {
     if (exiting) throw StateError('正在退出 Station，请等待清理完成。');
     if (_closed || exiting) throw StateError('启动器正在退出');
     if (_changingService) throw StateError('DSH 服务已有停止或重启操作正在进行');
-    if (updatingPlugins && targets == null) throw StateError('DSH 插件正在更新');
-    final verb = targets != null
-        ? '更新插件'
-        : action == 'restart'
-        ? '重启'
-        : '停止';
+    final verb = action == 'restart' ? '重启' : '停止';
     _changingService = true;
-    if (targets == null) serviceActionMessage = '正在检查未完成的 DSH 工作…';
-    if (targets == null) notifyListeners();
+    serviceActionMessage = '正在检查未完成的 DSH 工作…';
+    notifyListeners();
     String? pending;
     try {
-      if (targets != null) {
-        await _serviceCommand('status');
-        final service = _service;
-        if (service.state == ServiceState.stopped ||
-            service.state == ServiceState.failed) {
-          return await _serviceCommand(
-            'update-plugins',
-            fields: {'targets': targets},
-          );
-        }
-      }
       final value = await _serviceCommand(
         'inspect-stop',
         fields: {'action': action},
       );
       final inspection = ServiceStopInspection(objectValue(value['stop']));
       if (inspection.stopped) {
-        if (targets != null) {
-          return await _serviceCommand(
-            'update-plugins',
-            fields: {'targets': targets},
-          );
-        }
         if (action == 'restart') await _startService();
         return null;
       }
@@ -459,10 +617,8 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       if (_closed) throw StateError('启动器正在退出，已取消 DSH 停止操作');
       var confirmed = false;
       if (inspection.needsConfirmation) {
-        if (targets == null) {
-          serviceActionMessage = '等待确认$verb DSH 服务…';
-          notifyListeners();
-        }
+        serviceActionMessage = '等待确认$verb DSH 服务…';
+        notifyListeners();
         final confirm = confirmServiceStop;
         if (confirm == null) {
           throw StateError(
@@ -475,22 +631,12 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
         if (!confirmed || _closed) throw StateError('已取消$verb');
       }
       _serviceCommitStarted = true;
-      if (targets == null) {
-        serviceActionMessage = '正在$verb DSH 服务…';
-        notifyListeners();
-      }
+      serviceActionMessage = '正在$verb DSH 服务…';
+      notifyListeners();
       try {
         final result = await _serviceCommand(
-          targets != null
-              ? 'update-plugins'
-              : action == 'restart'
-              ? 'restart-service'
-              : 'stop-service',
-          fields: {
-            'operationId': pending,
-            'confirmed': confirmed,
-            'targets': ?targets,
-          },
+          action == 'restart' ? 'restart-service' : 'stop-service',
+          fields: {'operationId': pending, 'confirmed': confirmed},
         );
         pending = null;
         return result;
@@ -508,8 +654,8 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       } finally {
         _pendingServiceStop = null;
         _changingService = false;
-        if (targets == null) serviceActionMessage = null;
-        if (!_closed && (targets == null)) notifyListeners();
+        serviceActionMessage = null;
+        if (!_closed) notifyListeners();
       }
     }
   }
@@ -862,9 +1008,21 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
   }
 
   Future<void> checkPlugins() async {
-    if (checkingPlugins) return;
+    await refreshPlugins();
+  }
+
+  PluginRow? _pluginNamed(String name) {
+    for (final row in plugins) {
+      if (row.name == name) return row;
+    }
+    return null;
+  }
+
+  /// 汇总静态版本盘面与 manager 的启用/暂存/下载状态。
+  Future<void> refreshPlugins() async {
+    if (checkingPlugins || pluginsBusy) return;
     checkingPlugins = true;
-    pluginMessage = '正在检查插件版本…';
+    pluginMessage = '正在刷新插件状态…';
     notifyListeners();
     try {
       final report = await _runReport('plugin-versions.mjs', [
@@ -873,61 +1031,143 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
       ]);
       final rows = report['rows'];
       if (rows is! List) throw const FormatException('Missing plugin rows');
-      plugins = rows.map((row) => PluginRow(objectValue(row))).toList();
-      pluginMessage =
-          '共 ${plugins.length} 项；${plugins.where((p) => p.status == 'drift').length} 项版本偏差。实际加载状态请在 DSH 设置 → 插件查看。';
+      final staticRows = rows
+          .map((row) => PluginRow(objectValue(row)))
+          .toList();
+      String? managerIssue;
+      Map<String, Object?>? managerRows;
+      try {
+        final value = await _serviceCommand('plugin-status');
+        final snapshot = value['plugins'];
+        if (snapshot is Map && snapshot['rows'] is List) {
+          managerRows = objectValue(snapshot);
+        } else {
+          managerIssue = '服务未返回插件状态';
+        }
+      } catch (failure) {
+        managerIssue = '未能读取服务插件状态（${pluginErrorText(failure)}）';
+      }
+      if (managerRows != null) {
+        final managed = (managerRows['rows'] as List)
+            .map((row) => PluginRow(objectValue(row)))
+            .toList();
+        plugins = mergePluginRows(staticRows, managed);
+        managerIssue = null;
+      } else {
+        plugins = staticRows;
+      }
+      final drift = plugins.where((p) => p.status == 'drift').length;
+      pluginMessage = managerIssue == null
+          ? '共 ${plugins.length} 项；$drift 项版本偏差；$pendingRestartCount 项待重启生效。'
+          : '共 ${plugins.length} 项；$drift 项版本偏差；$managerIssue。';
     } catch (failure) {
-      pluginMessage = '插件检查失败：$failure';
+      pluginMessage = '插件检查失败：${pluginErrorText(failure)}';
     } finally {
       checkingPlugins = false;
-      notifyListeners();
+      if (!_closed) notifyListeners();
     }
   }
 
-  Future<void> updatePlugins({String? name}) async {
-    if (updatingPlugins || checkingPlugins) return;
-    final eligible = plugins
-        .where(
-          (row) =>
-              row.updatable &&
-              row.latest != null &&
-              (name == null || row.name == name),
-        )
-        .toList();
-    if (eligible.isEmpty) return;
-    updatingPlugins = true;
-    pluginUpdateResults = [];
+  /// 只为已有可用新版且当前无活动下载的行发起下载；重复点击为无操作。
+  Future<void> startPluginDownload(String name) async {
+    final row = _pluginNamed(name);
+    if (row == null ||
+        row.download?.active == true ||
+        !canRetryPluginDownload(row)) {
+      return;
+    }
+    if (pluginsBusy || pluginOperationInProgress(name) || row.latest == null) {
+      return;
+    }
+    final source = pluginDownloadTargetSource(row.source);
+    final version = row.latest!;
+    _startingDownloads.add(name);
+    pluginMessage = '正在开始下载 $name $version…';
     notifyListeners();
     try {
-      final targets = [
-        for (final row in eligible)
-          {
-            'name': row.name,
-            'version': row.latest!,
-            if (row.githubRepository != null)
-              'githubRepository': row.githubRepository!,
-            if (row.githubTagPrefix != null)
-              'githubTagPrefix': row.githubTagPrefix!,
-          },
-      ];
-      final value = await _changeService('stop', targets: targets);
-      final rows = value?['pluginUpdates'];
-      if (rows is! List) throw const FormatException('缺少插件更新结果');
-      final results = rows.map(objectValue);
-      final service = serviceSnapshot;
-      pluginUpdateResults = [
-        for (final row in results)
-          '${row['name']} ${row['version']}  ${switch (row['status']) {
-            'updated' => '已更新',
-            'skipped' => row['message'] ?? '已跳过',
-            _ => '更新失败 · ${row['message'] ?? '原因未知'}',
-          }}',
-        if (service.state == ServiceState.failed)
-          'DSH 恢复启动失败 · ${service.message ?? '请查看服务日志'}',
-      ];
-      await checkPlugins();
+      await _serviceCommand(
+        'start-plugin-download',
+        fields: {
+          'targets': [
+            {'name': name, 'version': version, 'source': source},
+          ],
+        },
+      );
+      pluginMessage = '已开始下载 $name $version。';
+    } catch (failure) {
+      pluginMessage = '启动下载 $name 失败：${pluginErrorText(failure)}';
+      rethrow;
     } finally {
-      updatingPlugins = false;
+      _startingDownloads.remove(name);
+      if (!_closed) notifyListeners();
+    }
+  }
+
+  Future<void> cancelPluginDownload(String name) async {
+    final row = _pluginNamed(name);
+    if (row?.download?.active != true ||
+        _cancellingDownloads.contains(name) ||
+        _startingDownloads.contains(name)) {
+      return;
+    }
+    _cancellingDownloads.add(name);
+    pluginMessage = '正在取消 $name 下载…';
+    notifyListeners();
+    try {
+      await _serviceCommand('cancel-plugin-download', fields: {'name': name});
+      pluginMessage = '已取消 $name 下载。';
+    } catch (failure) {
+      pluginMessage = '取消 $name 下载失败：${pluginErrorText(failure)}';
+      rethrow;
+    } finally {
+      _cancellingDownloads.remove(name);
+      if (!_closed) notifyListeners();
+    }
+  }
+
+  Future<void> applyPluginAction(String name, String action) async {
+    if (!const {'enable', 'restart', 'disable'}.contains(action)) {
+      throw ArgumentError.value(action, 'action', '未知插件操作');
+    }
+    if (pluginsBusy || pluginOperationInProgress(name)) return;
+    _localPluginBusy = true;
+    _localApplyingPlugins.add(name);
+    pluginMessage = '正在${pluginActionLabel(action)} $name…';
+    notifyListeners();
+    try {
+      await _serviceCommand(
+        'plugin-action',
+        fields: {'name': name, 'action': action},
+      );
+      pluginMessage = '已${pluginActionLabel(action)} $name。';
+    } catch (failure) {
+      pluginMessage =
+          '${pluginActionLabel(action)} $name 失败：${pluginErrorText(failure)}';
+      rethrow;
+    } finally {
+      _localApplyingPlugins.remove(name);
+      _localPluginBusy = false;
+      if (!_closed) notifyListeners();
+    }
+  }
+
+  Future<void> restartPendingPlugins() async {
+    final count = pendingRestartCount;
+    if (count == 0 || pluginsBusy) return;
+    _localPluginBusy = true;
+    pluginMessage = '正在重启 $count 个待生效插件…';
+    notifyListeners();
+    try {
+      await _serviceCommand('restart-pending-plugins');
+      final remaining = pendingRestartCount;
+      pluginMessage = remaining == 0
+          ? '已重启 $count 个待生效插件。'
+          : '已处理 $count 个待生效插件，仍有 $remaining 个待生效，请查看单项状态或日志。';
+    } catch (failure) {
+      pluginMessage = '重启待生效插件失败：${pluginErrorText(failure)}';
+      rethrow;
+    } finally {
+      _localPluginBusy = false;
       if (!_closed) notifyListeners();
     }
   }
@@ -937,7 +1177,7 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     String repository, {
     bool standardTag = false,
   }) async {
-    if (checkingPlugins || updatingPlugins) throw StateError('插件操作正在进行');
+    if (checkingPlugins || pluginsBusy) throw StateError('插件操作正在进行');
     await _runReport('github-plugin-bindings.mjs', [
       environment.resources,
       environment.dataRoot,

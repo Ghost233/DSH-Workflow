@@ -170,40 +170,236 @@ Future<int> responseCode(Uri url) async {
 }
 
 void main() {
-  test('plugin updates go to the daily service manager', () async {
+  test('plugin lifecycle and staging go through the service manager without restarting DSH', () async {
     final f = await fixture();
-    final script = File(f.model.script('service-cli.mjs'));
-    await script.writeAsString(r"""
+    final calls = '${f.root.path}/plugin-calls.jsonl';
+    await File(f.model.script('service-cli.mjs')).writeAsString(
+      r"""
+import fs from 'node:fs';
 let body = '';
 for await (const chunk of process.stdin) body += chunk;
-const { type, targets } = JSON.parse(body);
+const request = JSON.parse(body);
+fs.appendFileSync(CALLS, JSON.stringify(request) + '\n');
+const row = {
+  name: 'plugin-fixture', source: 'npm', current: '0.24.2', latest: '0.25.0',
+  latestStatus: 'ok', expected: null, supportedDsh: null, latestSupportedDsh: null,
+  status: 'installed', updatable: true, note: null, githubBindable: false,
+  githubRepository: null, managed: true, enabled: true, pending: true,
+  stagedVersion: '0.25.0', download: null, action: 'restart', downloadAvailable: false,
+};
 if (process.argv.length !== 5) throw new Error('Unexpected profile argument');
 const service = { state: 'stopped', ready: false, observedAt: new Date().toISOString() };
-const value = { service, logs: [] };
-if (type === 'update-plugins') {
-  value.pluginUpdates = targets.map(target => ({ ...target, status: 'updated' }));
-} else if (type !== 'status') {
-  throw new Error('Unexpected command: ' + type);
+const value = { service, logs: [], plugins: { rows: [row], busy: false, applying: null } };
+if (request.type === 'plugin-action') {
+  if (request.name !== row.name || request.action !== 'restart') throw new Error('Unexpected action');
+  row.pending = false; row.stagedVersion = null; row.action = 'disable';
+} else if (request.type !== 'plugin-status' && request.type !== 'status') {
+  throw new Error('Unexpected command: ' + request.type);
 }
 console.log(JSON.stringify({ ok: true, value }));
-""");
+"""
+          .replaceFirst('CALLS', jsonEncode(calls)),
+    );
     await File(f.model.script('plugin-versions.mjs'))
         .writeAsString('console.log(JSON.stringify({ rows: [] }));');
-    f.model.plugins = [
-      PluginRow({
-        'name': 'plugin-fixture',
-        'source': 'DSH profile',
-        'current': '0.24.2',
-        'latest': '0.25.0',
-        'status': 'installed',
-        'updatable': true,
-      }),
-    ];
 
-    await f.model.updatePlugins(name: 'plugin-fixture');
+    await f.model.refreshPlugins();
+    expect(f.model.plugins.single.name, 'plugin-fixture');
+    expect(f.model.plugins.single.stagedVersion, '0.25.0');
+    expect(pluginLifecycleAction(f.model.plugins.single), 'restart');
+    expect(f.model.pendingRestartCount, 1);
 
-    expect(f.model.pluginUpdateResults, ['plugin-fixture 0.25.0  已更新']);
+    await f.model.applyPluginAction('plugin-fixture', 'restart');
+    final requests = await File(calls)
+        .readAsLines()
+        .then((lines) => lines.map(jsonDecode).cast<Map>().toList());
+    expect(requests.map((r) => r['type']), ['plugin-status', 'plugin-action']);
+    expect(requests.last['name'], 'plugin-fixture');
+    expect(requests.last['action'], 'restart');
+    expect(requests.any((r) => r['type'] == 'update-plugins'), isFalse);
+    expect(f.model.plugins.single.pending, isFalse);
+    expect(f.model.plugins.single.stagedVersion, isNull);
+    expect(f.model.pluginMessage, '已重启 plugin-fixture。');
   });
+
+  test('plugin refresh merges manager lifecycle and restart batch is sent to manager', () async {
+    final f = await fixture();
+    final calls = '${f.root.path}/plugin-batch-calls.jsonl';
+    final stateFile = '${f.root.path}/plugin-batch-state.json';
+    await File(f.model.script('service-cli.mjs')).writeAsString(
+      r"""
+import fs from 'node:fs';
+let body = '';
+for await (const chunk of process.stdin) body += chunk;
+const request = JSON.parse(body);
+fs.appendFileSync(CALLS, JSON.stringify(request) + '\n');
+const initialRows = [
+  { name: 'alpha', source: 'GitHub Release · acme/alpha', current: '1.0.0', latest: '1.1.0', latestStatus: 'ok',
+    expected: null, supportedDsh: null, latestSupportedDsh: null, status: 'drift',
+    updatable: true, note: null, githubBindable: false, githubRepository: null,
+    managed: true, enabled: true, pending: true, stagedVersion: '1.1.0',
+    download: null, action: 'restart', downloadAvailable: false },
+  { name: 'beta', source: 'DSH 当前配置', current: '2.0.0', latest: '2.0.0', latestStatus: 'ok',
+    expected: null, supportedDsh: null, latestSupportedDsh: null, status: 'installed',
+    updatable: false, note: null, githubBindable: false, githubRepository: null,
+    managed: true, enabled: true, pending: true, stagedVersion: '2.0.0',
+    download: null, action: 'restart', downloadAvailable: false },
+  { name: 'unmanaged', source: 'DSH 当前配置', current: '2.0.0', latest: '3.0.0', latestStatus: 'ok',
+    expected: null, supportedDsh: null, latestSupportedDsh: null, status: 'installed',
+    updatable: false, note: null, githubBindable: false, githubRepository: null,
+    managed: false, enabled: true, pending: false, stagedVersion: null,
+    download: null, action: null, downloadAvailable: false },
+];
+const rows = fs.existsSync(STATE) ? JSON.parse(fs.readFileSync(STATE, 'utf8')) : initialRows;
+if (request.type === 'restart-pending-plugins') {
+  for (const row of rows) { if (row.managed && row.enabled && row.pending) { row.pending = false; row.stagedVersion = null; row.action = 'disable'; } }
+  fs.writeFileSync(STATE, JSON.stringify(rows));
+} else if (request.type !== 'plugin-status' && request.type !== 'status') {
+  throw new Error('Unexpected command: ' + request.type);
+}
+const service = { state: 'stopped', ready: false, observedAt: new Date().toISOString() };
+console.log(JSON.stringify({ ok: true, value: { service, logs: [], plugins: { rows, busy: false, applying: null } } }));
+"""
+          .replaceAll('CALLS', jsonEncode(calls))
+          .replaceAll('STATE', jsonEncode(stateFile)),
+    );
+    await File(f.model.script('plugin-versions.mjs')).writeAsString(r"""
+console.log(JSON.stringify({ rows: [
+  { name: 'alpha', source: 'DSH profile', current: '1.0.0', latest: '1.1.0', latestStatus: 'ok', status: 'drift', updatable: true, note: 'static metadata' },
+  { name: 'unmanaged', source: 'DSH profile', current: '3.0.0', latest: '3.0.0', latestStatus: 'ok', status: 'installed', updatable: false }
+] }));
+""");
+
+    await f.model.refreshPlugins();
+    expect(f.model.plugins.map((r) => r.name), ['alpha', 'beta', 'unmanaged']);
+    expect(f.model.plugins.first.note, 'static metadata');
+    expect(f.model.plugins.last.managed, isFalse);
+    expect(pluginLifecycleAction(f.model.plugins.last), isNull);
+    expect(f.model.pendingRestartCount, 2);
+
+    await f.model.restartPendingPlugins();
+    expect(f.model.pendingRestartCount, 0);
+    expect(f.model.pluginMessage, '已重启 2 个待生效插件。');
+    final requests = await File(calls)
+        .readAsLines()
+        .then((lines) => lines.map(jsonDecode).cast<Map>().toList());
+    expect(requests.last['type'], 'restart-pending-plugins');
+  });
+
+  test('plugin download cancel and retry update controller state from manager snapshots', () async {
+    final f = await fixture();
+    final calls = '${f.root.path}/plugin-download-calls.jsonl';
+    final stateFile = '${f.root.path}/plugin-download-state.json';
+    await File(f.model.script('service-cli.mjs')).writeAsString(
+      r"""
+import fs from 'node:fs';
+let body = '';
+for await (const chunk of process.stdin) body += chunk;
+const request = JSON.parse(body);
+fs.appendFileSync(CALLS, JSON.stringify(request) + '\n');
+const initialRow = {
+  name: 'alpha', source: 'GitHub Release · acme/alpha', current: '1.0.0', latest: '1.1.0', latestStatus: 'ok',
+  expected: null, supportedDsh: null, latestSupportedDsh: null, status: 'drift',
+  updatable: true, note: null, githubBindable: false, githubRepository: null,
+  managed: true, enabled: true, pending: false, stagedVersion: null,
+  download: { phase: 'failed', received: 0, total: null, percent: null, error: '网络中断', code: 'download_failed', version: '1.1.0' },
+  action: 'disable', downloadAvailable: true };
+const row = fs.existsSync(STATE) ? JSON.parse(fs.readFileSync(STATE, 'utf8')) : initialRow;
+if (request.type === 'start-plugin-download') {
+  const target = request.targets?.[0];
+  if (target?.name !== row.name || target?.version !== row.latest || target?.source !== 'github') throw new Error('Unexpected target');
+  row.download = { phase: 'downloading', received: 512, total: 1024, percent: 50, error: null, code: null, version: row.latest };
+  row.downloadAvailable = false;
+  fs.writeFileSync(STATE, JSON.stringify(row));
+} else if (request.type === 'cancel-plugin-download') {
+  if (request.name !== row.name || row.download?.phase !== 'downloading') throw new Error('Unexpected cancel');
+  row.download = { phase: 'cancelled', received: 512, total: 1024, percent: 50, error: '用户取消', code: 'cancelled', version: row.latest };
+  row.downloadAvailable = true;
+  fs.writeFileSync(STATE, JSON.stringify(row));
+} else if (request.type !== 'plugin-status' && request.type !== 'status') {
+  throw new Error('Unexpected command: ' + request.type);
+}
+const service = { state: 'stopped', ready: false, observedAt: new Date().toISOString() };
+console.log(JSON.stringify({ ok: true, value: { service, logs: [], plugins: { rows: [row], busy: false, applying: null } } }));
+"""
+          .replaceAll('CALLS', jsonEncode(calls))
+          .replaceAll('STATE', jsonEncode(stateFile)),
+    );
+    await f.model.serviceStatus();
+    expect(f.model.plugins.single.download?.phase, 'failed');
+    expect(canRetryPluginDownload(f.model.plugins.single), isTrue);
+
+    await f.model.startPluginDownload('alpha');
+    expect(f.model.plugins.single.download?.phase, 'downloading');
+    expect(
+      pluginDownloadProgress(f.model.plugins.single.download!),
+      contains('50%'),
+    );
+    expect(f.model.plugins.single.downloadAvailable, isFalse);
+
+    await f.model.cancelPluginDownload('alpha');
+    expect(f.model.plugins.single.download?.phase, 'cancelled');
+    expect(f.model.plugins.single.downloadAvailable, isTrue);
+    expect(canRetryPluginDownload(f.model.plugins.single), isTrue);
+    expect(f.model.pluginMessage, '已取消 alpha 下载。');
+
+    await f.model.startPluginDownload('alpha');
+    expect(f.model.plugins.single.download?.phase, 'downloading');
+    expect(f.model.plugins.single.download?.received, 512);
+    final requests = await File(calls)
+        .readAsLines()
+        .then((lines) => lines.map(jsonDecode).cast<Map>().toList());
+    expect(requests.map((r) => r['type']), [
+      'status',
+      'start-plugin-download',
+      'cancel-plugin-download',
+      'start-plugin-download',
+    ]);
+    expect(requests[1]['targets'], [
+      {'name': 'alpha', 'version': '1.1.0', 'source': 'github'},
+    ]);
+    expect(requests[2]['name'], 'alpha');
+    expect(requests[3]['targets'], [
+      {'name': 'alpha', 'version': '1.1.0', 'source': 'github'},
+    ]);
+  });
+
+  test(
+    'rejected plugin action surfaces the manager failure and clears busy state',
+    () async {
+      final f = await fixture();
+      await File(f.model.script('service-cli.mjs')).writeAsString(r"""
+let body = '';
+for await (const chunk of process.stdin) body += chunk;
+const request = JSON.parse(body);
+if (request.type === 'plugin-action') {
+  console.log(JSON.stringify({ ok: false, error: '插件重启被拒绝' }));
+} else {
+  const row = { name: 'alpha', source: 'GitHub Release · acme/alpha', current: '1.0.0', latest: '1.1.0', latestStatus: 'ok',
+    expected: null, supportedDsh: null, latestSupportedDsh: null, status: 'drift', updatable: true, note: null,
+    githubBindable: false, githubRepository: null, managed: true, enabled: true, pending: true,
+    stagedVersion: '1.1.0', download: null, action: 'restart', downloadAvailable: false };
+  const service = { state: 'stopped', ready: false, observedAt: new Date().toISOString() };
+  console.log(JSON.stringify({ ok: true, value: { service, logs: [], plugins: { rows: [row], busy: false, applying: null } } }));
+}
+""");
+      await f.model.serviceStatus();
+      await expectLater(
+        f.model.applyPluginAction('alpha', 'restart'),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            '插件重启被拒绝',
+          ),
+        ),
+      );
+      expect(f.model.pluginMessage, '重启 alpha 失败：插件重启被拒绝');
+      expect(f.model.pluginOperationInProgress('alpha'), isFalse);
+      expect(f.model.plugins.single.pending, isTrue);
+      expect(f.model.pendingRestartCount, 1);
+    },
+  );
 
   test('startup window preference migrates missing values and preserves storage failures', () async {
     final f = await fixture();

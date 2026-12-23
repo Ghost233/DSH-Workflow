@@ -300,7 +300,7 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
       try {
         const release = await fetchGitHubLatest(item)
         row.latest = release.version
-        if (item.localBinding && !/^sha256:[a-f\d]{64}$/.test(release.digest ?? '')) {
+        if (!/^sha256:[a-f\d]{64}$/.test(release.digest ?? '') || !Number.isSafeInteger(release.size) || release.size <= 0) {
           row.note = 'GitHub 安装包没有 SHA-256，不能更新'
           return
         }

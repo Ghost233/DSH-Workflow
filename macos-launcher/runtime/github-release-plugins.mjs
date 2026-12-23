@@ -71,5 +71,6 @@ export async function fetchGitHubPluginLatest(item, request = fetch) {
     || !Number.isSafeInteger(assets[0].size) || assets[0].size <= 0) {
     throw new Error('最新发布缺少有效的插件安装包')
   }
-  return { version: best.version, url, ...(item.localBinding ? { size: assets[0].size, digest: assets[0].digest } : {}) }
+  const digest = /^sha256:[a-f\d]{64}$/.test(assets[0].digest ?? '') ? assets[0].digest : undefined
+  return { version: best.version, url, ...(item.localBinding || digest ? { size: assets[0].size } : {}), ...(digest ? { digest } : {}) }
 }

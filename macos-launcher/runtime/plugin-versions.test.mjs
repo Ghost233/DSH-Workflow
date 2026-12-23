@@ -363,7 +363,7 @@ test('the optional GitHub Bundle appears once and offers only a newer tracked re
     fetchLatest: () => assert.fail('The GitHub bundle is never queried from npm'),
     fetchGitHubLatest: async item => {
       assert.equal(item.package, name)
-      return { version: '0.1.2' }
+      return { version: '0.1.2', size: 1024, digest: 'sha256:' + 'a'.repeat(64) }
     },
   }
   const plugin = async (extra = {}) => {

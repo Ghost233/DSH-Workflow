@@ -160,12 +160,11 @@ class _LauncherPageState extends State<LauncherPage> {
     await model.showWindow();
     if (!mounted) return false;
     final verb = inspection.action == 'restart' ? '重启' : '停止';
-    final updating = model.updatingPlugins;
     return await showDialog<bool>(
           context: context,
           barrierDismissible: false,
           builder: (context) => AlertDialog(
-            title: Text(updating ? '更新插件并重启 DSH' : '$verb DSH 服务'),
+            title: Text('$verb DSH 服务'),
             content: Text(
               inspection.unknown
                   ? '任务状态未知，$verb可能中断未完成的工作。'
@@ -178,7 +177,7 @@ class _LauncherPageState extends State<LauncherPage> {
               ),
               FilledButton(
                 onPressed: () => Navigator.pop(context, true),
-                child: Text(updating ? '确认更新' : '确认$verb'),
+                child: Text('确认$verb'),
               ),
             ],
           ),
@@ -561,125 +560,194 @@ class _LauncherPageState extends State<LauncherPage> {
     ],
   );
 
-  Widget _plugins() => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Wrap(
-        spacing: 8,
-        children: [
-          _button(
-            '检查插件版本',
-            model.checkPlugins,
-            enabled: !model.checkingPlugins && !model.updatingPlugins,
-          ),
-          _button(
-            '一键更新',
-            model.updatePlugins,
-            enabled:
-                !model.checkingPlugins &&
-                !model.updatingPlugins &&
-                model.plugins.any((row) => row.updatable),
-          ),
-          _button('编辑启动检查名单', model.openStartupChecklist),
-          if (model.pluginUpdateResults.isNotEmpty)
-            _button('查看更新结果', _showPluginUpdateResults),
-        ],
-      ),
-      const SizedBox(height: 12),
-      Text(model.updatingPlugins ? '正在更新插件…' : model.pluginMessage),
-      const Text('更新插件会重启正在运行的 DSH。插件的启停和卸载在 DSH 内操作。'),
-      const SizedBox(height: 12),
-      Expanded(
-        child: SingleChildScrollView(
+  Widget _plugins() {
+    final busy = model.checkingPlugins || model.pluginsBusy;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          children: [
+            _button('刷新插件状态', model.refreshPlugins, enabled: !busy),
+            if (model.pendingRestartCount > 0)
+              _button(
+                '重启待生效插件（${model.pendingRestartCount}）',
+                () => _act(model.restartPendingPlugins),
+                enabled: !busy,
+              ),
+            _button('编辑启动检查名单', model.openStartupChecklist),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Text(model.pluginMessage),
+        if (model.pluginsApplying != null)
+          Text('服务正在处理：${model.pluginsApplying}'),
+        const Text('下载、暂存或重启只作用于对应插件，不会重启整个 DSH。'),
+        const SizedBox(height: 12),
+        Expanded(
           child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: DataTable(
-              columns: const [
-                DataColumn(label: Text('插件 / 来源')),
-                DataColumn(label: Text('当前版本')),
-                DataColumn(label: Text('最新版本')),
-                DataColumn(label: Text('要求版本')),
-                DataColumn(label: Text('DSH 兼容声明')),
-                DataColumn(label: Text('状态')),
-              ],
-              rows: model.plugins
-                  .map(
-                    (row) => DataRow(
-                      cells: [
-                        DataCell(
-                          Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(row.name),
-                              Text(
-                                row.source,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            ],
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: DataTable(
+                columns: const [
+                  DataColumn(label: Text('插件 / 来源')),
+                  DataColumn(label: Text('当前版本')),
+                  DataColumn(label: Text('最新版本')),
+                  DataColumn(label: Text('要求版本')),
+                  DataColumn(label: Text('DSH 兼容声明')),
+                  DataColumn(label: Text('暂存 / 下载')),
+                  DataColumn(label: Text('生命周期')),
+                  DataColumn(label: Text('状态与绑定')),
+                ],
+                rows: model.plugins
+                    .map(
+                      (row) => DataRow(
+                        cells: [
+                          DataCell(
+                            Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(row.name),
+                                Text(
+                                  row.source,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        DataCell(Text(row.current ?? '未知')),
-                        DataCell(
-                          Text(
-                            row.latest ??
-                                (row.latestUnavailable ? '查询失败' : '—'),
+                          DataCell(Text(row.current ?? '未知')),
+                          DataCell(
+                            Text(
+                              row.latest ??
+                                  (row.latestUnavailable ? '查询失败' : '—'),
+                            ),
                           ),
-                        ),
-                        DataCell(Text(row.expected ?? '—')),
-                        DataCell(
-                          Text(
-                            '${row.supportedDsh ?? '未声明'}\n最新支持：${row.latestSupportedDsh ?? '未声明'}',
+                          DataCell(Text(row.expected ?? '—')),
+                          DataCell(
+                            Text(
+                              '${row.supportedDsh ?? '未声明'}\n最新支持：${row.latestSupportedDsh ?? '未声明'}',
+                            ),
                           ),
-                        ),
-                        DataCell(
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (row.updatable)
-                                TextButton(
-                                  onPressed:
-                                      model.updatingPlugins ||
-                                          model.checkingPlugins
-                                      ? null
-                                      : () => _act(
-                                          () => model.updatePlugins(
-                                            name: row.name,
-                                          ),
-                                        ),
-                                  child: const Text('更新'),
-                                )
-                              else
+                          DataCell(_downloadCell(row)),
+                          DataCell(_lifecycleCell(row)),
+                          DataCell(
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
                                 Tooltip(
                                   message: row.note ?? '',
                                   child: Text(_pluginState(row.status)),
                                 ),
-                              if (row.githubBindable)
-                                TextButton(
-                                  onPressed:
-                                      model.updatingPlugins ||
-                                          model.checkingPlugins
-                                      ? null
-                                      : () => _editGithubBinding(row),
-                                  child: Text(
-                                    row.githubRepository == null
-                                        ? '绑定 GitHub'
-                                        : '编辑 GitHub',
+                                if (row.githubBindable)
+                                  TextButton(
+                                    onPressed: busy
+                                        ? null
+                                        : () => _editGithubBinding(row),
+                                    child: Text(
+                                      row.githubRepository == null
+                                          ? '绑定 GitHub'
+                                          : '编辑 GitHub',
+                                    ),
                                   ),
-                                ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                  )
-                  .toList(),
+                        ],
+                      ),
+                    )
+                    .toList(),
+              ),
             ),
           ),
         ),
-      ),
-    ],
-  );
+      ],
+    );
+  }
+
+  Widget _downloadCell(PluginRow row) {
+    final download = row.download;
+    final busy = model.checkingPlugins || model.pluginsBusy;
+    final children = <Widget>[];
+
+    Widget startButton(String label) => TextButton(
+      key: ValueKey('plugin-download-start-${row.name}'),
+      onPressed: busy || !canRetryPluginDownload(row)
+          ? null
+          : () => _act(() => model.startPluginDownload(row.name)),
+      child: Text(label),
+    );
+
+    if (download?.active == true) {
+      children.add(Text(pluginDownloadProgress(download!)));
+      final cancelling = model.pluginDownloadCancelling(row.name);
+      children.add(
+        TextButton(
+          key: ValueKey('plugin-download-cancel-${row.name}'),
+          onPressed: busy || cancelling
+              ? null
+              : () => _act(() => model.cancelPluginDownload(row.name)),
+          child: Text(cancelling ? '正在取消…' : '取消下载'),
+        ),
+      );
+    } else if (download?.phase == 'failed') {
+      children.add(
+        Text(
+          '下载失败：${download!.error ?? download.code ?? '原因未知'}',
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+      );
+      if (canRetryPluginDownload(row)) children.add(startButton('重试'));
+    } else if (download?.phase == 'cancelled') {
+      children.add(const Text('下载已取消'));
+      final reason = download!.error ?? download.code;
+      if (reason != null && reason.isNotEmpty) {
+        children.add(Text(reason));
+      }
+      if (canRetryPluginDownload(row)) children.add(startButton('重试'));
+    } else if (row.downloadAvailable) {
+      final starting = model.pluginDownloadStarting(row.name);
+      children.add(
+        TextButton(
+          key: ValueKey('plugin-download-start-${row.name}'),
+          onPressed: busy || starting
+              ? null
+              : () => _act(() => model.startPluginDownload(row.name)),
+          child: Text(starting ? '正在开始…' : '下载更新'),
+        ),
+      );
+    }
+
+    final staged =
+        row.stagedVersion ??
+        (download?.phase == 'ready' && download!.version.isNotEmpty
+            ? download.version
+            : null);
+    if (staged != null) {
+      children.add(Text('已暂存 $staged${row.pending ? ' · 待生效' : ''}'));
+    } else if (row.pending) {
+      children.add(const Text('待生效'));
+    }
+    if (children.isEmpty) children.add(const Text('—'));
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: children,
+    );
+  }
+
+  Widget _lifecycleCell(PluginRow row) {
+    final action = pluginLifecycleAction(row);
+    if (action == null) return const Text('未托管');
+    final inProgress = model.pluginOperationInProgress(row.name);
+    return TextButton(
+      key: ValueKey('plugin-action-${row.name}'),
+      onPressed: inProgress || model.checkingPlugins
+          ? null
+          : () => _act(() => model.applyPluginAction(row.name, action)),
+      child: Text(pluginActionLabel(action)),
+    );
+  }
 
   Future<void> _editGithubBinding(PluginRow row) async {
     var repository = row.githubRepository ?? '';
@@ -744,22 +812,6 @@ class _LauncherPageState extends State<LauncherPage> {
       );
     }
   }
-
-  Future<void> _showPluginUpdateResults() => showDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('插件更新结果'),
-      content: SingleChildScrollView(
-        child: SelectableText(model.pluginUpdateResults.join('\n\n')),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('关闭'),
-        ),
-      ],
-    ),
-  );
 
   Widget _logs() => Column(
     crossAxisAlignment: CrossAxisAlignment.start,

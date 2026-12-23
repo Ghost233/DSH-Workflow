@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { apply as applyStopInspection, inject as stopInspectionServices } from './stop-inspection.mjs'
 import { apply as applyModelAuthorization, inject as modelAuthorizationServices } from './model-authorization-bridge.mjs'
+import { apply as applyPluginControl, inject as pluginControlServices } from './station-plugin-bridge.mjs'
 
 export const name = 'dsh-station-bridge'
 export const inject = ['connection', 'webServer', 'appReady']
@@ -32,6 +33,7 @@ export function apply(ctx, { directory, runtimeVersion }) {
   ctx.provide('workflowHostInstance', { instanceId: lease })
   ctx.inject(stopInspectionServices, applyStopInspection)
   ctx.inject(modelAuthorizationServices, applyModelAuthorization)
+  ctx.inject(pluginControlServices, applyPluginControl)
   const path = join(directory, 'desktop-host.json')
   let closed = false
   let published = Promise.resolve()

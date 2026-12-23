@@ -272,17 +272,13 @@ void main() {
         expect(find.text(value), findsOneWidget);
       }
       expect(find.text('版本偏差'), findsOneWidget);
-      expect(find.text('已安装'), findsOneWidget);
+      expect(find.text('已安装'), findsWidgets);
       expect(find.text('DSH 未找到安装'), findsOneWidget);
       expect(find.text('编辑启动检查名单'), findsOneWidget);
-      expect(find.textContaining('更新插件会重启正在运行的 DSH'), findsOneWidget);
-      expect(
-        tester
-            .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '一键更新'))
-            .onPressed,
-        isNotNull,
-      );
-      expect(find.widgetWithText(TextButton, '更新'), findsOneWidget);
+      expect(find.textContaining('更新插件会重启正在运行的 DSH'), findsNothing);
+      expect(find.text('一键更新'), findsNothing);
+      expect(find.text('更新'), findsNothing);
+      expect(find.text('未托管'), findsWidgets);
       expect(tester.takeException(), isNull);
       await tester.tap(find.text('日志'));
       await tester.pumpAndSettle();

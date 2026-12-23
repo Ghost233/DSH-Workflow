@@ -18,7 +18,7 @@ import { serviceNotification } from './service-notification.mjs'
 import { startupPluginResults } from './startup-plugins.mjs'
 import { statusNotifications } from './status-notifications.mjs'
 import { readLoginShellEnvironment } from './login-shell.mjs'
-import { updateProfilePlugins, validatePluginUpdates } from './profile-plugin-update.mjs'
+import { createPluginCenter } from './plugin-center.mjs'
 import { sameStationProcess, stationIdentity, stationDescendants, stationProcessTable } from './station-processes.mjs'
 import { readTunnelPreference, writeTunnelPreference } from './station-dot-tunnel-control.mjs'
 import { readHostV8 } from './host-v8.mjs'
@@ -49,7 +49,7 @@ export async function waitForInitialHostHealth(host, deadline, isAlive, profileP
 
 /** The manager owns the official Host; GUI clients only send explicit management commands. */
 export async function serveManager({ dataRoot, resources, home, loginEnvironment = process.env, loginShells,
-  updatePlugins = updateProfilePlugins, stationOwned = false }) {
+  stationOwned = false }) {
   const directory = serviceDirectory(dataRoot), socketPath = serviceSocket(dataRoot)
   const server = createServer()
   let child, receipt, injections, admission, starting, stopping, normalStop, stopOperation, failure = '', state = 'stopped', closing = false
@@ -66,7 +66,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
   }
 
   let notificationAuthorization, authorizing
-  let preparingStop = false, pluginUpdate
+  let preparingStop = false, center
   let currentPermissionMode
   let stopMessage = ''
   const shellRead = new AbortController()
@@ -74,6 +74,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
   let logWrites = Promise.resolve()
   const logs = []
   let validatedReady = false, lastHealth = { ready: false, message: null }
+  const snapshotPlugins = () => center?.view() ?? null
   const publicSnapshot = () => {
     const paused = state === 'running' && stopOperation?.owned === child && admission?.locked
     return { protocol: SERVICE_PROTOCOL, managerGeneration: SERVICE_MANAGER_GENERATION, revision: ++statusRevision, service: {
@@ -82,13 +83,32 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
       runtimeVersion: receipt?.runtimeVersion ?? null,
       ...(state === 'running' && child && runningV8 ? { v8: runningV8 } : {}),
       message: paused ? '正在等待停止或重启确认，暂缓接收新工作。'
-        : pluginUpdate && state === 'stopped' ? '正在更新 DSH profile 插件。'
         : failure || (state === 'running' ? lastHealth.message : state === 'stopped' ? stopMessage || null : null),
       observedAt: new Date().toISOString(),
     }, logs: [...logs], notificationAuthorization: notificationAuthorization ?? null,
-    notificationAuthorizationPending: Boolean(authorizing), dotTunnel }
+    notificationAuthorizationPending: Boolean(authorizing), dotTunnel, plugins: snapshotPlugins() }
   }
   const updates = statusNotifications(publicSnapshot)
+  const hostPluginState = async () => {
+    const owned = child
+    if (!owned || state !== 'running' || !owned.connected) return { available: false, reason: 'DSH 服务未启动' }
+    try {
+      const response = await hostRequest(owned, 'workflow-plugin-state', {}, 6000)
+      if (child !== owned || state !== 'running') return { available: false, reason: 'DSH 服务实例已改变，请刷新插件状态' }
+      return { available: true, ...response.value }
+    } catch (error) { return { available: false, reason: redact(error.message) } }
+  }
+  const hostPluginCall = async (type, fields) => {
+    const owned = child
+    if (!owned || state !== 'running' || !owned.connected) throw new Error('请先启动 DSH 服务，再切换插件')
+    const response = await hostRequest(owned, type, fields, 180_000)
+    if (child !== owned || state !== 'running') throw new Error('DSH 服务实例已改变，请刷新插件状态')
+    return response.value
+  }
+  center = createPluginCenter({ resources, home, dataRoot, profileDir: join(home, 'profiles/desktop'),
+    probeHost: hostPluginState, applyHost: fields => hostPluginCall('workflow-plugin-apply-staged', fields),
+    enableHost: (name, enabled) => hostPluginCall('workflow-plugin-set-enabled', { name, enabled }),
+    onUpdate: () => { updates.publish() } })
   const log = value => {
     const entry = { text: redact(value).slice(-4096), observedAt: new Date().toISOString() }
     logs.push(entry)
@@ -370,10 +390,10 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
   const command = async input => {
     if (input.protocol !== SERVICE_PROTOCOL) throw new Error('DSH 服务协议不兼容，请使用配套应用。')
     if (closing) throw new Error('DSH 服务管理进程正在退出')
-    if (pluginUpdate && ['start-service', 'inspect-stop', 'stop-service', 'restart-service', 'update-plugins'].includes(input.type)) {
-      throw new Error('DSH 插件正在更新，请等待更新结束。')
+    if (center?.view().busy && ['start-service', 'inspect-stop', 'stop-service', 'restart-service', 'plugin-action', 'restart-pending-plugins'].includes(input.type)) {
+      throw new Error('DSH 插件正在切换，请等待当前操作完成。')
     }
-    let stopInspection, pluginUpdates, dotSetup
+    let stopInspection, dotSetup
     if (input.type === 'start-service') await start(input.permissionMode)
     else if (input.type === 'set-dot-tunnel') {
       if (typeof input.enabled !== 'boolean') throw new Error('Station 隧道开关参数无效')
@@ -450,37 +470,18 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
         await releaseStop(stopOperation); stopOperation = undefined
       }
     }
-    else if (input.type === 'update-plugins') {
-      validatePluginUpdates(input.targets)
-      if (starting || stopping || preparingStop || (child && !input.operationId)) throw new Error('请先完成 DSH 停止检查')
-      const resume = Boolean(child)
-      const permissionMode = currentPermissionMode
-      pluginUpdate = (async () => {
-        if (resume) {
-          await stop({ ...input, type: 'stop-service' })
-          if (stopMessage) {
-            if (!closing) await start(permissionMode)
-            throw new Error(`${stopMessage}本次未更新插件。`)
-          }
-        } else {
-          if (input.operationId) throw new Error('DSH 服务实例已改变，请重新检查。')
-          try {
-            await readDesktopHost(join(dataRoot, 'global/.dsh-workflow/desktop'))
-            throw new Error('检测到已有 DSH 服务。请先停止旧服务，再更新插件。')
-          } catch (error) { if (!['ENOENT', 'ESRCH'].includes(error.code)) throw error }
-        }
-        updates.publish()
-        try {
-          pluginUpdates = await updatePlugins({ resources, home, dataRoot, targets: input.targets })
-        } catch (error) {
-          pluginUpdates = input.targets.map(({ name, version }) => ({ name, version, status: 'failed', message: redact(error.message) }))
-        }
-        if (resume && !closing) {
-          try { await start(permissionMode) }
-          catch (error) { log(`插件更新结束，DSH 恢复启动失败：${redact(error.message)}`) }
-        }
-      })()
-      try { await pluginUpdate } finally { pluginUpdate = undefined; updates.publish() }
+    else if (input.type === 'plugin-status') await center.refresh()
+    else if (input.type === 'start-plugin-download') await center.startDownloads(input.targets)
+    else if (input.type === 'cancel-plugin-download') await center.cancelDownload(input.name)
+    else if (input.type === 'plugin-action') {
+      const outcome = await center.act(input.name, input.action)
+      if (!outcome.ok) throw new Error(outcome.error || '插件操作失败')
+    } else if (input.type === 'restart-pending-plugins') {
+      const outcome = await center.restartPending()
+      if (!outcome.ok) {
+        const reasons = (outcome.results ?? []).filter(item => !item.ok).map(item => `${item.name}：${item.error}`).join('；')
+        throw new Error(outcome.error || reasons || '批量重启待生效插件失败')
+      }
     }
     else if (['stop-service', 'restart-service'].includes(input.type)) {
       await stop(input)
@@ -491,7 +492,6 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
     }
     const { value, identityVerified } = await snapshot()
     if (stopInspection) value.stop = stopInspection
-    if (pluginUpdates) value.pluginUpdates = pluginUpdates
     if (dotSetup) value.dotSetup = dotSetup
     if (input.type === 'connect-web') {
       const paused = identityVerified && stopOperation?.owned === child && admission?.locked
@@ -536,7 +536,7 @@ export async function serveManager({ dataRoot, resources, home, loginEnvironment
     updates.close()
     closeChannels()
     shellRead.abort()
-    await pluginUpdate?.catch(() => {})
+    await center.close().catch(() => {})
     await starting?.catch(() => {})
     const owned = child
     if (owned) {
