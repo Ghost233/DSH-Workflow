@@ -227,18 +227,19 @@ print('unexpected gh operation',file=sys.stderr);sys.exit(2)
         self.pubspec.write_text('version: 0.2.4+1\n')
         self.assertIn('Flutter', self.cli('--dry-run').stderr)
 
-    def test_official_develop_zip_requires_the_exact_origin_version_and_architecture(self):
+    def test_official_channel_zip_requires_the_exact_origin_version_and_architecture(self):
         pin_path = self.repo / 'macos-launcher/desktop-release.json'
-        url = self.desktop_pin['url'].replace('/mac-arm64/', '/mac-arm64/develop/')
+        url = self.desktop_pin['url'].replace('/mac-arm64/', '/mac-arm64/stable/')
         for source, passes in [(url, True),
+                               (url.replace('/stable/', '/develop/'), True),
                                (url.replace('download.deepseek.com', 'example.test'), False),
                                (url.replace('-mac-arm64.zip', '-mac-x64.zip'), False),
                                (url.replace('0.2.1-alpha.2', '0.2.1-alpha.3'), False),
-                               (url.replace('/develop/', '/unverified/'), False)]:
+                               (url.replace('/stable/', '/unverified/'), False)]:
             with self.subTest(source=source):
                 pin_path.write_text(json.dumps({**self.desktop_pin, 'url': source}))
                 self.git('add', 'macos-launcher/desktop-release.json')
-                self.git('commit', '--allow-empty', '-m', 'Develop ZIP provenance fixture')
+                self.git('commit', '--allow-empty', '-m', 'Channel ZIP provenance fixture')
                 self.git('push', str(self.remote), 'main')
                 self.git('fetch', str(self.remote), 'main:refs/remotes/origin/main')
                 result = self.cli('--dry-run')

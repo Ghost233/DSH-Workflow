@@ -89,7 +89,7 @@ class Release:
         desktop_filename = f"deepseek-harness-{pinned}-mac-arm64.{desktop_format}"
         desktop_urls = {f"{desktop_base}/{desktop_filename}"}
         if desktop_format == "zip":
-            desktop_urls.add(f"{desktop_base}/develop/{desktop_filename}")
+            desktop_urls.update(f"{desktop_base}/{channel}/{desktop_filename}" for channel in ("develop", "stable"))
         if (desktop_format not in ("zip", "dmg")
                 or (desktop_format == "dmg" and desktop.get("digestSource") != "verified-official-download")
                 or desktop.get("version") != pinned or desktop.get("url") not in desktop_urls or len(desktop_digest) != 64

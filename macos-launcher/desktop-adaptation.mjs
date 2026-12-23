@@ -107,7 +107,7 @@ export async function bundleStationDesktop({ archive, resources, staging, runtim
   const officialBase = 'https://download.deepseek.com/dsh-desk/bin/mac-arm64'
   const filename = `deepseek-harness-${pin.version}-mac-arm64.${format}`
   const officialUrls = [`${officialBase}/${filename}`]
-  if (format === 'zip') officialUrls.push(`${officialBase}/develop/${filename}`)
+  if (format === 'zip') officialUrls.push(`${officialBase}/develop/${filename}`, `${officialBase}/stable/${filename}`)
   if (!['zip', 'dmg'].includes(format) || !officialUrls.includes(pin.url)
     || (format === 'dmg' && pin.digestSource !== 'verified-official-download')) {
     throw new Error('Invalid official Desktop archive pin')
