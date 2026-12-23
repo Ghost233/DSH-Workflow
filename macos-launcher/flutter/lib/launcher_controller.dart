@@ -55,6 +55,8 @@ class PluginRow {
       managed = value['managed'] == true,
       enabled = value['enabled'] == true,
       pending = value['pending'] == true,
+      restartRequired = value['restartRequired'] == true,
+      restartReason = value['restartReason'] as String?,
       stagedVersion = value['stagedVersion'] as String?,
       action = const {'enable', 'restart', 'disable'}.contains(value['action'])
           ? value['action'] as String
@@ -72,7 +74,8 @@ class PluginRow {
       note;
   final String? githubRepository, githubTagPrefix;
   final bool updatable, latestUnavailable, githubBindable;
-  final bool managed, enabled, pending, downloadAvailable;
+  final bool managed, enabled, pending, downloadAvailable, restartRequired;
+  final String? restartReason;
   final String? stagedVersion, action;
   final PluginDownload? download;
   final Map<String, Object?> raw;
@@ -132,6 +135,16 @@ String pluginActionLabel(String action) => switch (action) {
 
 String pluginErrorText(Object failure) =>
     failure.toString().replaceFirst(RegExp(r'^(Bad state|Exception): '), '');
+
+/// Why a saved selection waits for a DSH restart instead of claiming it is already loaded.
+String pluginRestartReasonLabel(String? reason) => switch (reason) {
+  'no-hmr' => '当前 Host 未启用热加载',
+  'package-moved' => '插件安装位置已变化',
+  'host-module' => 'Host 模块需重新加载',
+  'unmanaged-plugin' => '插件由 Host 管理，不能单独热切换',
+  'module-comparison' => 'Host 模块比对要求重启',
+  _ => '需要重启 DSH 加载',
+};
 
 bool canRetryPluginDownload(PluginRow row) {
   final phase = row.download?.phase;
@@ -1135,11 +1148,18 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     pluginMessage = '正在${pluginActionLabel(action)} $name…';
     notifyListeners();
     try {
-      await _serviceCommand(
+      final value = await _serviceCommand(
         'plugin-action',
         fields: {'name': name, 'action': action},
       );
-      pluginMessage = '已${pluginActionLabel(action)} $name。';
+      final plugins = value['plugins'] is Map ? objectValue(value['plugins']) : const <String, Object?>{};
+      final operation = plugins['operation'] is Map ? objectValue(plugins['operation']) : const <String, Object?>{};
+      if (operation['restartRequired'] == true) {
+        pluginMessage =
+            '已保存 $name 的选择，需重启 DSH 生效（${pluginRestartReasonLabel(operation['restartReason'] as String?)}）；当前运行状态未改变。';
+      } else {
+        pluginMessage = '已${pluginActionLabel(action)} $name。';
+      }
     } catch (failure) {
       pluginMessage =
           '${pluginActionLabel(action)} $name 失败：${pluginErrorText(failure)}';
@@ -1158,11 +1178,21 @@ class LauncherController extends ChangeNotifier implements LauncherActions {
     pluginMessage = '正在重启 $count 个待生效插件…';
     notifyListeners();
     try {
-      await _serviceCommand('restart-pending-plugins');
+      final value = await _serviceCommand('restart-pending-plugins');
+      final plugins = value['plugins'] is Map ? objectValue(value['plugins']) : const <String, Object?>{};
+      final operation = plugins['operation'] is Map ? objectValue(plugins['operation']) : const <String, Object?>{};
+      final results = operation['results'];
+      final restartRequired = results is List &&
+          results.any((item) => objectValue(item)['restartRequired'] == true);
       final remaining = pendingRestartCount;
-      pluginMessage = remaining == 0
-          ? '已重启 $count 个待生效插件。'
-          : '已处理 $count 个待生效插件，仍有 $remaining 个待生效，请查看单项状态或日志。';
+      if (restartRequired) {
+        pluginMessage =
+            '已保存待生效选择，需重启 DSH 生效；$remaining 个插件仍待生效，请查看单项状态或日志。';
+      } else {
+        pluginMessage = remaining == 0
+            ? '已重启 $count 个待生效插件。'
+            : '已处理 $count 个待生效插件，仍有 $remaining 个待生效，请查看单项状态或日志。';
+      }
     } catch (failure) {
       pluginMessage = '重启待生效插件失败：${pluginErrorText(failure)}';
       rethrow;

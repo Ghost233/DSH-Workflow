@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { readStagedIndex } from './plugin-staging.mjs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { checkPluginVersions, compareVersions, declaredDshVersions, latestDeclaredDsh } from './plugin-versions.mjs'
@@ -394,4 +395,37 @@ test('the optional GitHub Bundle appears once and offers only a newer tracked re
   assert.equal(limited.updatable, false)
   await install('file:./development-build.tgz')
   assert.equal((await plugin()).updatable, false)
+})
+
+test('a Station-managed file archive keeps npm provenance and the next updatable version', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-provenance-versions-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const resources = join(root, 'resources'), workflow = join(resources, 'workflow'), home = join(root, 'home')
+  const profile = join(home, 'profiles/desktop'), dataRoot = join(root, 'data'), name = 'npm-provenance-plugin'
+  const registry = 'https://registry.example.test/npm/'
+  await mkdir(workflow, { recursive: true })
+  await mkdir(join(profile, 'node_modules', name), { recursive: true })
+  await mkdir(join(dataRoot, 'plugin-staging', 'archives'), { recursive: true })
+  const archive = join(dataRoot, 'plugin-staging', 'archives', '1.0.0.tgz')
+  await writeFile(archive, 'archive-bytes')
+  const manifest = JSON.stringify({ registry, npmStartup: 'profile', plugins: [{ package: name, version: '1.0.0' }] })
+  await writeFile(join(workflow, 'project-plugins.json'), manifest)
+  await writeFile(join(workflow, 'project-plugins.lock.json'), JSON.stringify({ schema: 1, harnessVersion: '0.3.0-rc.5', registry,
+    manifestSha256: createHash('sha256').update(manifest).digest('hex'), plugins: [{ package: name, version: '1.0.0', metadata: { name, version: '1.0.0' } }] }))
+  await writeFile(join(workflow, 'dsh-runtime.json'), JSON.stringify({ version: '0.3.0-rc.5' }))
+  await writeFile(join(profile, 'node_modules', name, 'package.json'), JSON.stringify({ name, version: '1.0.0', dsh: { bundle: {} } }))
+  await writeFile(join(profile, 'package.json'), JSON.stringify({ dependencies: { [name]: 'file:' + archive }, dsh: { profile: { bundles: [name] } } }))
+  await writeFile(join(dataRoot, 'plugin-staging', 'index.json'), JSON.stringify({ schema: 1, records: { [name]: {
+    name, version: '1.0.0', archive: 'archives/1.0.0.tgz', bytes: 13, sha256: 'a'.repeat(64),
+    source: { kind: 'npm', registry }, stagedAt: '2026-12-24T00:00:00.000Z', installedAt: '2026-12-24T00:01:00.000Z' } } }))
+  const report = await checkPluginVersions({ resourcesRoot: resources, home, dataRoot, fetchLatest: async () => '2.0.0' })
+  const row = report.rows.find(item => item.name === name)
+  assert.equal(row.status, 'installed')
+  assert.equal(row.provenance, 'npm')
+  assert.equal(row.current, '1.0.0')
+  assert.equal(row.latest, '2.0.0')
+  assert.equal(row.updatable, true)
+  assert.equal(row.declared, 'file 归档（原 npm Registry 来源）')
+  assert.match(row.note, /可在 Station 更新/)
+  assert.equal((await readStagedIndex(dataRoot)).records[name].installedAt, '2026-12-24T00:01:00.000Z')
 })

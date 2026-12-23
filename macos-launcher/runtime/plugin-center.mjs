@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join, relative, basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -7,7 +7,7 @@ import { githubSources } from './github-plugin-bindings.mjs'
 import { fetchGitHubPluginLatest } from './github-release-plugins.mjs'
 import { readPluginConfiguration } from './plugin-configuration.mjs'
 import { downloadVerifiedArchive } from './plugin-download.mjs'
-import { cleanupDownloadPartials, readStagedIndex, removeStagedRecord, stagedArchivePath, stagedRoot, writeStagedRecord } from './plugin-staging.mjs'
+import { cleanupDownloadPartials, readStagedIndex, stagedArchivePath, stagedRoot, stationProvenance, writeStagedRecord } from './plugin-staging.mjs'
 
 const active = phase => ['preparing', 'downloading', 'verifying'].includes(phase)
 const cleanError = value => String(value?.message ?? value).replace(/token=[^&\s"<>]+/g, '[credential redacted]').slice(0, 500)
@@ -24,8 +24,9 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
   readSources = githubSources, readConfig = readPluginConfiguration, request = fetch, fetchGithub = fetchGitHubPluginLatest,
   downloadArchive = downloadVerifiedArchive, onUpdate = () => {}, now = () => new Date() } = {}) {
   profileDir = profileDir ?? join(home, 'profiles/desktop')
-  const downloads = new Map()
+  const downloads = new Map(), restartRequired = new Map()
   let rows = [], checkedAt = null, hostAvailable = false, hostReason = null, applying = null, operation = null
+  let hostInstance = null
   let refreshSerial = 0, refreshing
   const readyCleanup = cleanupDownloadPartials(dataRoot).catch(() => {})
 
@@ -34,7 +35,8 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
     percent: job.percent, error: job.error, code: job.code, version: job.version, source: job.source })
   function view() {
     const recordAt = checkedAt
-    return { rows: rows.map(row => ({ ...row, download: viewJob(downloads.get(row.name)) ?? null })),
+    return { rows: rows.map(row => ({ ...row, ...(restartRequired.has(row.name) ? { restartRequired: true, restartReason: restartRequired.get(row.name) } : {}),
+      download: viewJob(downloads.get(row.name)) ?? null })),
       busy: applying !== null, applying, operation, checkedAt: recordAt, hostAvailable, hostReason }
   }
   const matchesHost = (row, host) => !!host?.available && host.bundles?.some(bundle => bundle.name === row.name)
@@ -42,28 +44,34 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
 
   async function decorate({ hostState, config, manifest, sources, records, checkedRows, at }) {
     const selected = new Set(manifest?.dsh?.profile?.bundles ?? [])
-    return checkedRows.map(row => {
+    return Promise.all(checkedRows.map(async row => {
       const declared = manifest?.dependencies?.[row.name]
       const github = sources.find(item => item.package === row.name)
-      const managed = Boolean(typeof declared === 'string' && row.current && row.status === 'installed'
-        && !isOfficialProfileCompanion(row.name) && (isRegistryDependency(row.name, declared) || github))
-      const staged = records[row.name]
-      const pending = Boolean(managed && staged && exactVersion(staged.version) && compareVersions(staged.version, row.current) === 1
-        && staged.archive && ((staged.source?.kind === 'npm' && isRegistryDependency(row.name, declared))
-          || (staged.source?.kind === 'github' && github && (!staged.source.repository || staged.source.repository === github.repository))))
+      const record = records[row.name]
+      // A Station install is saved by pnpm as a file: archive (or rollback backup) inside stagedRoot. The staged record carries the package's original npm/GitHub provenance.
+      const provenance = await stationProvenance({ dataRoot, profileDir, declared, record }).catch(() => undefined)
+      const githubProvenance = provenance?.kind === 'github' && github
+        && (!provenance.repository || provenance.repository === github.repository)
+      const installSource = github && (github.localBinding || githubProvenance || !declared?.startsWith('file:'))
+        ? 'github' : !github && (isRegistryDependency(row.name, declared) || provenance?.kind === 'npm') ? 'npm' : null
+      const managed = Boolean(installSource && typeof declared === 'string' && row.current && row.status === 'installed'
+        && !isOfficialProfileCompanion(row.name))
+      const pendingSource = record?.source?.kind === installSource && (installSource !== 'github' || record.source.repository === github.repository)
+      const pending = Boolean(managed && record && exactVersion(record.version) && compareVersions(record.version, row.current) === 1
+        && record.archive && pendingSource)
       const enabled = managed ? enabledIn(row, hostState, selected) : false
       const job = downloads.get(row.name)
       const downloading = job && active(job.phase)
       const latestNewer = exactVersion(row.latest) && compareVersions(row.latest, row.current) === 1
-      const downloadAvailable = Boolean(managed && !pending && !downloading && row.updatable && latestNewer
-        && (isRegistryDependency(row.name, declared) || github))
+      const downloadAvailable = Boolean(managed && !pending && !downloading && row.updatable && latestNewer && installSource)
       const action = !managed ? null : !enabled ? 'enable' : pending ? 'restart' : 'disable'
-      return { ...row, enabled, managed, pending, stagedVersion: pending ? staged.version : null,
-        stagedAt: pending ? staged.stagedAt ?? null : null, stagedSource: pending ? staged.source?.kind ?? null : null,
-        stagedRestartRequired: pending ? enabled : false, action, downloadAvailable,
+      return { ...row, enabled, managed, provenance: installSource, pending, stagedVersion: pending ? record.version : null,
+        stagedAt: pending ? record.stagedAt ?? null : null, stagedSource: pending ? record.source?.kind ?? null : null,
+        stagedRestartRequired: pending ? enabled : false, installedAt: managed && !pending && record?.installedAt ? record.installedAt : null,
+        action, downloadAvailable,
         downloadBlockedReason: managed && latestNewer && !downloadAvailable && !pending && !downloading && github && !row.updatable
           ? '该 GitHub Release 缺少可核验的 SHA-256 或大小，不能暂存更新' : null }
-    })
+    }))
   }
 
   async function refresh({ hostState } = {}) {
@@ -75,6 +83,10 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
         readConfig(resources), jsonFile(join(profileDir, 'package.json')), readSources(resources, dataRoot), readStagedIndex(dataRoot)])
       const host = !hostState ? await probeHost() : hostState
       const at = now().toISOString()
+      if (typeof host?.instanceId === 'string') {
+        if (hostInstance !== null && hostInstance !== host.instanceId) restartRequired.clear()
+        hostInstance = host.instanceId
+      }
       const decorated = await decorate({ hostState: host, config, manifest, sources, records: records.records ?? {},
         checkedRows: checked.rows ?? [], at })
       if (serial >= refreshSerial || !rows.length) {
@@ -87,7 +99,7 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
     try { return await run } finally { if (refreshing === run) refreshing = undefined }
   }
 
-  async function resolveDownload(target, manifest, config, sources, signal) {
+  async function resolveDownload(target, manifest, config, sources, signal, row) {
     const { name } = target
     const spec = manifest?.dependencies?.[name]
     const github = sources.find(item => item.package === name)
@@ -101,7 +113,7 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
       return { url: release.url, expectedSize: release.size, expectedDigest: release.digest, allowedRedirectHosts: ['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'],
         source: { kind: 'github', repository: github.repository, localBinding: github.localBinding === true, url: release.url } }
     }
-    if (github?.localBinding || !isRegistryDependency(name, spec)) throw new Error('仅可暂存 profile 里的 npm 插件或已登记的 GitHub Release Bundle')
+    if (github?.localBinding || !(row?.provenance === 'npm' || isRegistryDependency(name, spec))) throw new Error('仅可暂存 profile 里的 npm 插件或已登记的 GitHub Release Bundle')
     const registry = config?.registry
     if (typeof registry !== 'string' || !registry) throw new Error('未配置 npm Registry')
     const address = new URL(`${encodeURIComponent(name)}/${encodeURIComponent(target.version)}`, registry.endsWith('/') ? registry : registry + '/')
@@ -120,7 +132,7 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
   async function runDownload(job, target, config, manifest, sources) {
     const { name, version, source } = target
     try {
-      const resolved = await resolveDownload({ name, version, source }, manifest, config, sources, job.controller.signal)
+      const resolved = await resolveDownload({ name, version, source }, manifest, config, sources, job.controller.signal, rows.find(item => item.name === name))
       if (job.controller.signal.aborted) throw Object.assign(new Error('已取消下载'), { code: 'cancelled' })
       job.phase = 'downloading'; job.updatedAt = now().toISOString(); emit()
       let lastEmit = 0
@@ -166,10 +178,10 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
       if (job && active(job.phase)) throw new Error(`${target.name} 正在下载，请等待完成或先取消`)
       const row = rows.find(item => item.name === target.name)
       if (!row?.managed) throw new Error('仅可下载当前 DSH profile 里由 Station 管理的插件更新')
+      if (row.provenance !== target.source) throw new Error(target.source === 'npm' ? '该插件当前不是 npm Registry 安装来源' : '该插件不是已登记的 GitHub Release 安装来源')
       if (row.stagedVersion === target.version) throw new Error(`插件已暂存 ${target.version}，等待开启或重启`)
       if (!row.updatable || row.latest !== target.version) throw new Error('插件更新版本已变化，请刷新后重试')
       if (target.source === 'github' && !sources.some(item => item.package === target.name)) throw new Error('该插件没有登记 GitHub Release 来源')
-      if (target.source === 'npm' && !isRegistryDependency(target.name, manifest?.dependencies?.[target.name])) throw new Error('该插件当前不是 npm Registry 安装来源')
       prepared.push({ target, job: { name: target.name, version: target.version, source: target.source, phase: 'preparing', received: 0, total: null,
         percent: null, error: null, code: null, startedAt: now().toISOString(), updatedAt: now().toISOString(), controller: new AbortController() } })
     }
@@ -204,7 +216,8 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
       const host = await refreshHostOrThrow()
       const row = rows.find(item => item.name === name)
       if (!row?.managed) throw new Error('仅可切换当前 DSH profile 里由 Station 管理的插件')
-      const selected = new Set((await jsonFile(join(profileDir, 'package.json')))?.dsh?.profile?.bundles ?? [])
+      const manifest = await jsonFile(join(profileDir, 'package.json'))
+      const selected = new Set(manifest?.dsh?.profile?.bundles ?? [])
       const enabled = enabledIn(row, host, selected)
       if (action === 'enable' && enabled) throw new Error('该插件已开启')
       if (action === 'disable' && !enabled) throw new Error('该插件已关闭')
@@ -219,23 +232,41 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
         const record = records[name]
         const archivePath = stagedArchivePath(dataRoot, record)
         if (typeof archivePath !== 'string') throw new Error('暂存安装包索引无效，请重新下载')
-        const previousSpec = (await jsonFile(join(profileDir, 'package.json')))?.dependencies?.[name] ?? row.current
-        const dependencySpec = record.source?.kind === 'npm' ? record.version
-          : record.source?.localBinding ? 'file:' + archivePath : record.source?.url
-        result = await applyHost({ name, version: record.version, archivePath, dependencySpec, previousSpec,
+        if (record.version !== row.stagedVersion || record.source?.kind !== row.provenance) throw new Error('暂存来源或版本已变化，请刷新后重试')
+        if (row.provenance === 'github') {
+          const source = (await readSources(resources, dataRoot)).find(item => item.package === name)
+          if (!source || source.repository !== record.source.repository) throw new Error('GitHub 绑定已改变，请刷新后重试')
+          const bytes = await readFile(archivePath)
+          if (bytes.length !== record.bytes || createHash('sha256').update(bytes).digest('hex') !== record.sha256) throw new Error('暂存归档校验失败，已停止切换')
+        }
+        const legacyNpm = row.provenance === 'npm' && !isRegistryDependency(name, manifest?.dependencies?.[name])
+        if (legacyNpm && !(await stationProvenance({ dataRoot, profileDir, declared: manifest?.dependencies?.[name], record }))) throw new Error('安装来源已改变，请刷新后重试')
+        result = await applyHost({ name, version: record.version, archivePath, legacyNpm,
+          sourceKind: record.source?.kind ?? null, registry: record.source?.registry ?? null,
           ...(action === 'enable' ? { enableAfter: true } : {}),
           backupPath: join(stagedRoot(dataRoot), 'backups', `${randomUUID()}-${record.version}.tgz`) })
         if (!result?.ok) {
-          const suffix = result?.rollbackAttempted ? result.restored ? '；已恢复原版本' : `；回滚未确认：${result.rollbackError || '请检查插件状态'}` : '；安装状态未改变'
+          const savedRestart = result?.restoredApplication === 'restart-required'
+          if (savedRestart) restartRequired.set(name, result.restoredRestartReason ?? null)
+          const suffix = result?.rollbackAttempted ? result.restored
+            ? `；已恢复原版本${savedRestart ? '（已保存，需重启 DSH 生效）' : ''}`
+            : `；回滚未确认：${result.rollbackError || '请检查插件状态'}` : '；安装状态未改变'
           throw new Error((result?.error || '切换暂存插件失败') + suffix)
         }
-        await removeStagedRecord(dataRoot, name).catch(() => {})
+        // Keep the archive and its record as the installed provenance; installedAt marks the version now in the profile.
+        await writeStagedRecord(dataRoot, { ...record, installedAt: now().toISOString() })
       } else {
         result = await enableHost(name, true)
         if (!result?.ok) throw new Error(result?.error || '开启插件失败')
       }
+      const application = result?.application ?? null
+      if (application === 'restart-required') restartRequired.set(name, result?.restartReason ?? null)
+      else if (application === 'applied' || application === 'disabled') restartRequired.delete(name)
       operation = { kind: 'action', action, name, ok: true, at: now().toISOString(), fromVersion: row.current,
-        toVersion: result?.toVersion ?? result?.version ?? row.version }
+        toVersion: result?.toVersion ?? result?.version ?? row.version, application,
+        ...(result?.restartReason === undefined ? {} : { restartReason: result.restartReason }),
+        restartRequired: application === 'restart-required',
+        message: application === 'restart-required' ? '已保存，需重启 DSH 生效' : null }
       await refresh({ hostState: await probeHost().catch(() => null) }).catch(() => {})
       return { ok: true, result }
     } catch (error) {
@@ -274,7 +305,11 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
       const results = [], skipped = []
       for (const name of targets) {
         const result = await performAct(name, 'restart')
-        results.push({ name, ok: result.ok, ...(result.ok ? {} : { error: result.error }) })
+        const applied = result.result ?? {}
+        results.push({ name, ok: result.ok, ...(result.ok ? {} : { error: result.error }),
+          ...(applied.application === undefined ? {} : { application: applied.application }),
+          ...(applied.restartReason === undefined ? {} : { restartReason: applied.restartReason }),
+          ...(applied.restartRequired === true ? { restartRequired: true, message: '已保存，需重启 DSH 生效' } : {}) })
         if (!result.ok) skipped.push(name)
       }
       const ok = results.every(item => item.ok)

@@ -740,12 +740,24 @@ class _LauncherPageState extends State<LauncherPage> {
     final action = pluginLifecycleAction(row);
     if (action == null) return const Text('未托管');
     final inProgress = model.pluginOperationInProgress(row.name);
-    return TextButton(
+    final button = TextButton(
       key: ValueKey('plugin-action-${row.name}'),
       onPressed: inProgress || model.checkingPlugins
           ? null
           : () => _act(() => model.applyPluginAction(row.name, action)),
       child: Text(pluginActionLabel(action)),
+    );
+    if (!row.restartRequired) return button;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        button,
+        Text(
+          '已保存，需重启 DSH 生效（${pluginRestartReasonLabel(row.restartReason)}）',
+          key: ValueKey('plugin-restart-required-${row.name}'),
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
     );
   }
 

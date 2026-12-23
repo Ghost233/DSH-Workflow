@@ -1,8 +1,6 @@
 import { execFile } from 'node:child_process'
-import { createRequire } from 'node:module'
-import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, join, relative, resolve } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { cp, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -21,74 +19,6 @@ export function createPluginHostController(ctx, { preserveDataRoot } = {}) {
     throw new Error('Host 插件管理服务不可用')
   }
   const profileDir = () => manager.profile?.dir ?? ctx.get?.('profileContext')?.dir
-  const atomic = () => {
-    const anchor = manager.profile?.installAnchor ?? ctx.get?.('profileContext')?.installAnchor
-    return createRequire(anchor)
-  }
-  async function normalizeDependency(name, spec, resolvedVersion) {
-    if (typeof spec !== 'string' || !spec || spec.length > 4096) throw new Error('插件依赖声明无效')
-    const dir = profileDir()
-    if (!dir) throw new Error('无法定位 DSH profile')
-    const path = join(dir, 'package.json'), lockPath = join(dir, 'pnpm-lock.yaml')
-    const requireAnchor = atomic()
-    const { withFileLock } = requireAnchor('@deepseek-ai/dsh-atomic-write')
-    const YAML = requireAnchor('yaml')
-    let kind, ref
-    if (versionPattern.test(spec)) { kind = 'registry'; ref = spec }
-    else if (/^https:\/\//.test(spec)) { kind = 'url'; ref = spec }
-    else if (spec.startsWith('file:')) {
-      const absolute = spec.slice(5).startsWith('/') ? spec.slice(5) : resolve(dir, spec.slice(5))
-      kind = 'file'; ref = 'file:' + relative(dir, absolute).split('\\').join('/')
-    } else if (typeof resolvedVersion === 'string' && versionPattern.test(resolvedVersion)) { kind = 'registry'; ref = resolvedVersion }
-    else throw new Error('插件依赖声明无法同步到 pnpm 锁文件')
-    await withFileLock(path, async () => {
-      const manifestText = await readFile(path, 'utf8'), previousLock = await readFile(lockPath, 'utf8').catch(error => { if (error.code === 'ENOENT') return undefined; throw error })
-      const manifest = JSON.parse(manifestText)
-      manifest.dependencies = { ...(manifest.dependencies ?? {}), [name]: spec }
-      const nextManifest = JSON.stringify(manifest, null, 2) + '\n'
-      let nextLock = previousLock
-      if (previousLock !== undefined) {
-        const lock = YAML.parse(previousLock)
-        const importer = lock?.importers?.['.']?.dependencies?.[name]
-        if (!importer || typeof importer.version !== 'string') throw new Error('pnpm 锁文件不包含当前插件，无法安全同步')
-        const oldRef = importer.version, oldKey = `${name}@${oldRef}`, newKey = `${name}@${ref}`
-        if (oldRef !== ref) {
-          if (!lock.packages?.[oldKey]) throw new Error('pnpm 锁文件安装项不一致，无法安全同步')
-          lock.packages[newKey] = lock.packages[oldKey]
-          delete lock.packages[oldKey]
-          lock.snapshots = lock.snapshots ?? {}
-          if (Object.hasOwn(lock.snapshots, oldKey)) { lock.snapshots[newKey] = lock.snapshots[oldKey]; delete lock.snapshots[oldKey] }
-          for (const entry of [...Object.values(lock.packages), ...Object.values(lock.snapshots)]) {
-            if (entry && typeof entry === 'object' && entry.dependencies && typeof entry.dependencies === 'object') {
-              for (const [dependency, value] of Object.entries(entry.dependencies)) if (value === oldKey) entry.dependencies[dependency] = newKey
-            }
-          }
-        }
-        const installed = lock.packages[newKey]
-        if (installed?.resolution && typeof installed.resolution === 'object') {
-          if (kind === 'registry') delete installed.resolution.tarball
-          else installed.resolution.tarball = ref
-        }
-        importer.specifier = spec
-        importer.version = ref
-        nextLock = YAML.stringify(lock)
-      }
-      const manifestTemp = join(dir, `.station-plugin-dependency-${randomUUID()}.tmp`)
-      const lockTemp = join(dir, `.station-plugin-lock-${randomUUID()}.tmp`)
-      let wroteManifest = false, wroteLock = false
-      try {
-        await writeFile(manifestTemp, nextManifest, { flag: 'wx', mode: 0o600 })
-        if (nextLock !== undefined) await writeFile(lockTemp, nextLock, { flag: 'wx', mode: 0o600 })
-        await rename(manifestTemp, path); wroteManifest = true
-        if (nextLock !== undefined) { await rename(lockTemp, lockPath); wroteLock = true }
-      } catch (error) {
-        if (wroteLock && previousLock === undefined) await rm(lockPath, { force: true })
-        else if (wroteLock) await writeFile(lockPath, previousLock, { mode: 0o600 })
-        if (wroteManifest) await writeFile(path, manifestText, { mode: 0o600 })
-        throw error
-      } finally { await rm(manifestTemp, { force: true }); await rm(lockTemp, { force: true }) }
-    }, { waitMs: 120_000 })
-  }
   async function bundles(names) {
     const rows = await manager.listBundles(names ? { names } : undefined)
     return (Array.isArray(rows) ? rows : []).map(bundleView)
@@ -110,20 +40,29 @@ export function createPluginHostController(ctx, { preserveDataRoot } = {}) {
   async function current(name) {
     return (await bundles([name])).find(row => row.name === name)
   }
+  function failureOf(result, label) {
+    const error = result?.error
+    const diagnostic = typeof error === 'string' ? error : error?.diagnostic ?? error?.message ?? (error ? JSON.stringify(error) : '')
+    const packageInfo = result?.packageResult ? ` [${result.packageResult.kind ?? 'pnpm'}] ${messageOf(result.packageResult.output ?? '')}` : ''
+    return `${label}失败${diagnostic ? '：' + messageOf(diagnostic) : ''}${packageInfo}`.trim()
+  }
+  const failedResult = result => !result || typeof result !== 'object' || ['failed', 'overridden', 'cancelled'].includes(result.application) || result.error
   function ensureChange(result, label) {
-    if (!result || typeof result !== 'object' || result.application === 'failed' || result.application === 'overridden' || result.error) {
-      const detail = result?.error ? (typeof result.error === 'string' ? result.error : result.error.message ?? JSON.stringify(result.error)) : ''
-      throw new Error(`${label}失败${detail ? '：' + messageOf(detail) : ''}`)
-    }
-    if (result.changed === false && result.application !== 'applied') throw new Error(`${label}未生效`)
+    if (failedResult(result)) throw new Error(failureOf(result, label))
+    // restart-required is a successful save of the selection/package that the Host will apply at its next start.
+    if (result.changed === false && !['applied', 'restart-required'].includes(result.application)) throw new Error(`${label}未生效`)
     return result
   }
-  async function verify(name, version, enabled) {
+  const changeView = result => ({ application: result.application ?? null,
+    ...(result.restartReason === undefined ? {} : { restartReason: result.restartReason }),
+    restartRequired: result.application === 'restart-required' })
+  async function verify(name, version, enabled, application = 'applied') {
     const row = await current(name)
     if (!row || row.installed !== true || row.error) throw new Error(`插件安装状态校验失败${row?.error ? '：' + row.error : ''}`)
     if (row.version !== version) throw new Error(`插件版本校验失败：期望 ${version}，实际 ${row.version ?? '未知'}`)
     if (row.enabled !== enabled) throw new Error(`插件启用状态校验失败：期望${enabled ? '开启' : '关闭'}`)
-    if (enabled) {
+    // With restart-required the saved selection is already true/false, but the running fibers still belong to the previous choice.
+    if (enabled && application === 'applied') {
       const entries = await inventory()
       if (Array.isArray(entries)) {
         const expected = new Set([name, ...(row.rows ?? []).flatMap(item => [item.id, item.name]).filter(Boolean)])
@@ -137,15 +76,155 @@ export function createPluginHostController(ctx, { preserveDataRoot } = {}) {
     return row
   }
   async function backup(name, backupPath, dir) {
-    const source = join(dir, 'node_modules', ...name.split('/'))
+    const source = await realpath(join(dir, 'node_modules', ...name.split('/')))
     const area = await mkdtemp(join(dirname(backupPath), 'backup-'))
     try {
       await cp(source, join(area, 'package'), { recursive: true, dereference: false, verbatimSymlinks: true })
       await run('/usr/bin/tar', ['-czf', backupPath, '-C', area, 'package'], { timeout: 30_000, maxBuffer: 1024 * 1024 })
     } finally { await rm(area, { recursive: true, force: true }) }
   }
+  async function restoreNpm(name, oldVersion, wasEnabled, label) {
+    // A registry rollback is a native DSH install of name@version, never a copied backup archive.
+    let now = await current(name)
+    if (now?.installed && now.version !== oldVersion) {
+      if (now.enabled) ensureChange(await manager.setBundleEnabled(name, false), label + '关闭新插件')
+      ensureChange(await manager.removeBundle(name), label + '移除新插件')
+    }
+    const installed = ensureChange(await manager.installBundle(`${name}@${oldVersion}`, { enabled: wasEnabled, expected: { name, version: oldVersion } }), label + '安装旧插件')
+    const application = installed.application ?? 'applied'
+    await verify(name, oldVersion, wasEnabled, application)
+    return { application, ...(installed.restartReason === undefined ? {} : { restartReason: installed.restartReason }) }
+  }
+  async function applyNpm({ name, version }, before, wasEnabled, targetEnabled, input) {
+    const oldVersion = before.version
+    let update
+    try {
+      if (typeof manager.updateBundle !== 'function') throw new Error('Host 不支持原生 Registry 更新')
+      update = await manager.updateBundle(name, version, { ...(typeof input.registry === 'string' && input.registry ? { registry: input.registry } : {}) })
+    } catch (error) {
+      return { ok: false, name, fromVersion: oldVersion, toVersion: version, enabled: wasEnabled, rollbackAttempted: false, error: messageOf(error) }
+    }
+    const result = update?.result
+    if (!failedResult(result)) {
+      let change = result
+      try {
+        if (targetEnabled && !wasEnabled) {
+          const opened = ensureChange(await manager.setBundleEnabled(name, true), '开启新版插件')
+          if (change.application !== 'restart-required') change = opened
+        }
+        await verify(name, version, targetEnabled, change.application)
+      } catch (error) {
+        try {
+          const restored = await restoreNpm(name, oldVersion, wasEnabled, '回滚')
+          return { ok: false, rollbackAttempted: true, restored: true, restoredApplication: restored.application, restoredRestartReason: restored.restartReason, error: messageOf(error) }
+        } catch (rollbackError) {
+          return { ok: false, rollbackAttempted: true, restored: false, error: messageOf(error), rollbackError: messageOf(rollbackError) }
+        }
+      }
+      return { ok: true, name, fromVersion: oldVersion, toVersion: version, enabled: targetEnabled,
+        ...changeView(change),
+        rollbackAttempted: false, installedFrom: null, step: update.step ?? null }
+    }
+    const error = failureOf(result, '更新插件')
+    // updateBundle restores a failed target itself; removal refusals leave the old plugin selected as before.
+    if (update.restore) {
+      const restore = update.restore
+      let restored = !failedResult(restore)
+      let restoredApplication = restore?.application ?? null
+      if (restored && restoredApplication === 'restart-required') {
+        const now = await current(name)
+        restored = now?.installed === true && now.version === oldVersion && now.enabled === wasEnabled
+      }
+      if (!restored) {
+        try { const fallback = await restoreNpm(name, oldVersion, wasEnabled, '回滚'); restored = true; restoredApplication = fallback.application } catch (rollbackError) {
+          return { ok: false, name, fromVersion: oldVersion, toVersion: version, enabled: wasEnabled, rollbackAttempted: true, restored: false,
+            error, rollbackError: messageOf(rollbackError), backupPath: input.backupPath }
+        }
+      }
+      return { ok: false, name, fromVersion: oldVersion, toVersion: version, enabled: wasEnabled, rollbackAttempted: true, restored: true,
+        restoredVersion: oldVersion, restoredApplication, error, rollbackError: null, backupPath: input.backupPath }
+    }
+    if (update.step === 'install') {
+      try { const fallback = await restoreNpm(name, oldVersion, wasEnabled, '回滚'); return { ok: false, name, fromVersion: oldVersion, toVersion: version, enabled: wasEnabled,
+        rollbackAttempted: true, restored: true, restoredVersion: oldVersion, restoredApplication: fallback.application, error, rollbackError: null, backupPath: input.backupPath } } catch (rollbackError) {
+        return { ok: false, name, fromVersion: oldVersion, toVersion: version, enabled: wasEnabled, rollbackAttempted: true, restored: false, error, rollbackError: messageOf(rollbackError), backupPath: input.backupPath }
+      }
+    }
+    // check or remove refusal: nothing was replaced, so do not remove or disable the old plugin again.
+    return { ok: false, name, fromVersion: oldVersion, toVersion: version, enabled: wasEnabled, rollbackAttempted: false, error }
+  }
+  async function applyArchive(input, before, wasEnabled, targetEnabled, dir) {
+    const { name, version, archivePath } = input
+    const oldVersion = before.version
+    let removed = false, closed = false
+    await mkdir(dirname(input.backupPath), { recursive: true, mode: 0o700 })
+    await backup(name, input.backupPath, dir)
+    const rollback = async () => {
+      const notes = []
+      try {
+        const now = await current(name)
+        if (!removed) {
+          // Removal was refused (for example a dependent plugin); only restore the selection changed before it.
+          let application = 'applied'
+          if (closed && wasEnabled && now?.installed) {
+            const reopened = ensureChange(await manager.setBundleEnabled(name, true), '恢复原开关')
+            application = reopened.application ?? 'applied'
+            await verify(name, oldVersion, true, application)
+          }
+          return { ok: true, notes, application, ...(application === 'restart-required' ? { restartReason: null } : {}) }
+        }
+        if (now?.enabled) ensureChange(await manager.setBundleEnabled(name, false), '回滚时关闭新插件')
+        if (now?.installed) ensureChange(await manager.removeBundle(name), '回滚时移除新插件')
+        const restored = ensureChange(await manager.installBundle(input.backupPath, { enabled: false, expected: { name, version: oldVersion } }), '重新安装旧插件')
+        let enabled = restored
+        if (wasEnabled) {
+          enabled = ensureChange(await manager.setBundleEnabled(name, true), '重新开启旧插件')
+          const application = enabled.application === 'restart-required' ? 'restart-required' : 'applied'
+          await verify(name, oldVersion, true, application)
+        } else await verify(name, oldVersion, false)
+        return { ok: true, notes, ...changeView(enabled) }
+      } catch (error) {
+        notes.push(messageOf(error))
+        return { ok: false, notes, error: notes.at(-1) }
+      }
+    }
+    try {
+      // GitHub releases are already digest-checked archives; DSH pnpm writes the real file: spec and lock.
+      let deferred
+      if (wasEnabled) {
+        closed = true
+        const closedResult = ensureChange(await manager.setBundleEnabled(name, false), '关闭待更新插件')
+        if (closedResult.application === 'restart-required') deferred = closedResult
+        await verify(name, oldVersion, false, closedResult.application === 'restart-required' ? 'restart-required' : 'applied')
+      }
+      const removal = ensureChange(await manager.removeBundle(name), '移除旧版插件')
+      if (removal.application === 'restart-required') deferred = removal
+      removed = true
+      // A 1.2.4 rollback may leave a registry plugin installed from a backup. Re-enter through the registry so age checks still apply.
+      const spec = input.legacyNpm ? `${name}@${version}` : archivePath
+      const installed = ensureChange(await manager.installBundle(spec, { enabled: false, expected: { name, version },
+        ...(input.legacyNpm ? { saveExact: true, registry: input.registry } : {}) }), '安装暂存插件')
+      await verify(name, version, false)
+      let enabled = { application: 'disabled' }
+      if (targetEnabled) {
+        enabled = ensureChange(await manager.setBundleEnabled(name, true), '开启新版插件')
+        await verify(name, version, true, enabled.application === 'restart-required' ? 'restart-required' : 'applied')
+      }
+      await rm(input.backupPath, { force: true }).catch(() => {})
+      const change = changeView(deferred ?? (installed.application === 'restart-required' ? installed : enabled))
+      return { ok: true, name, fromVersion: oldVersion, toVersion: version, enabled: targetEnabled, rollbackAttempted: false,
+        ...change, installedFrom: installed.stage ?? null }
+    } catch (error) {
+      const original = messageOf(error)
+      const restored = await rollback()
+      return { ok: false, name, fromVersion: oldVersion, toVersion: version, enabled: wasEnabled, rollbackAttempted: true,
+        restored: restored.ok, restoredVersion: restored.ok ? oldVersion : (await current(name).catch(() => null))?.version ?? null,
+        ...(restored.ok ? { restoredApplication: restored.application ?? 'applied', ...(restored.restartReason === undefined ? {} : { restoredRestartReason: restored.restartReason }) } : {}),
+        error: original, rollbackError: restored.ok ? null : restored.error ?? restored.notes.join('; '), backupPath: input.backupPath }
+    }
+  }
   async function apply(input) {
-    const { name, version, archivePath, dependencySpec, previousSpec } = input ?? {}
+    const { name, version, archivePath } = input ?? {}
     if (!packageName(name) || !versionPattern.test(version ?? '') || typeof archivePath !== 'string' || !archivePath.startsWith('/') || !archivePath.endsWith('.tgz')) {
       throw new Error('暂存插件更新参数无效')
     }
@@ -156,56 +235,8 @@ export function createPluginHostController(ctx, { preserveDataRoot } = {}) {
     if (!before?.installed || before.version === version) throw new Error('插件当前安装状态不适用该暂存版本')
     const wasEnabled = before.enabled
     const targetEnabled = input.enableAfter === true ? true : wasEnabled
-    const oldVersion = before.version
-    let mutated = false, applied = false
-    await mkdir(dirname(input.backupPath), { recursive: true, mode: 0o700 })
-    await backup(name, input.backupPath, dir)
-    const rollback = async cause => {
-      const notes = []
-      try {
-        const now = await current(name)
-        if (now?.enabled) ensureChange(await manager.setBundleEnabled(name, false), '回滚时关闭新插件')
-        if (now?.installed) ensureChange(await manager.removeBundle(name), '回滚时移除新插件')
-        ensureChange(await manager.installBundle(input.backupPath, { enabled: false, expected: { name, version: oldVersion } }), '重新安装旧插件')
-        await normalizeDependency(name, previousSpec ?? (typeof before.source === 'string' ? before.source : oldVersion), oldVersion)
-        if (wasEnabled) ensureChange(await manager.setBundleEnabled(name, true), '重新开启旧插件')
-        await verify(name, oldVersion, wasEnabled)
-        return { ok: true, notes }
-      } catch (error) {
-        notes.push(messageOf(error))
-        return { ok: false, notes, error: notes.at(-1) }
-      }
-    }
-    try {
-      // Host pnpm remove/install perform policy lookups against the manifest/lock. Temporarily point both at the verified backup archive so removal never depends on a registry lookup; restore the durable spec only after Host operations succeed.
-      await normalizeDependency(name, 'file:' + input.backupPath, oldVersion)
-      mutated = true
-      if (targetEnabled) {
-        ensureChange(await manager.setBundleEnabled(name, false), '关闭待更新插件')
-        await verify(name, oldVersion, false)
-      }
-      ensureChange(await manager.removeBundle(name), '移除旧版插件')
-      const installed = ensureChange(await manager.installBundle(archivePath,
-        { enabled: false, expected: { name, version } }), '安装暂存插件')
-      await verify(name, version, false)
-      if (targetEnabled) {
-        const enabled = ensureChange(await manager.setBundleEnabled(name, true), '开启新版插件')
-        if (enabled.application !== 'applied') throw new Error(`开启新版插件未热加载生效：${enabled.application}`)
-        await verify(name, version, true)
-      }
-      await normalizeDependency(name, typeof dependencySpec === 'string' && dependencySpec ? dependencySpec : version, version)
-      applied = true
-      await rm(input.backupPath, { force: true })
-      return { ok: true, name, fromVersion: oldVersion, toVersion: version, enabled: targetEnabled, rollbackAttempted: false,
-        application: targetEnabled ? 'applied' : 'disabled', installedFrom: installed.stage ?? null }
-    } catch (error) {
-      const original = messageOf(error)
-      if (!mutated) return { ok: false, name, fromVersion: oldVersion, toVersion: version, enabled: wasEnabled, rollbackAttempted: false, error: original }
-      const restored = await rollback(error)
-      return { ok: false, name, fromVersion: oldVersion, toVersion: version, enabled: wasEnabled, rollbackAttempted: true,
-        restored: restored.ok, restoredVersion: restored.ok ? oldVersion : (await current(name).catch(() => null))?.version ?? null,
-        error: original, rollbackError: restored.ok ? null : restored.error ?? restored.notes.join('; '), backupPath: input.backupPath }
-    }
+    if (input.sourceKind === 'npm' && !input.legacyNpm) return applyNpm(input, before, wasEnabled, targetEnabled, input)
+    return applyArchive(input, before, wasEnabled, targetEnabled, dir)
   }
   async function setEnabled(input) {
     const { name, enabled } = input ?? {}
@@ -214,9 +245,9 @@ export function createPluginHostController(ctx, { preserveDataRoot } = {}) {
     if (!before?.installed) throw new Error('未找到该 DSH profile 插件')
     if (before.enabled === enabled) throw new Error(enabled ? '该插件已开启' : '该插件已关闭')
     const result = ensureChange(await manager.setBundleEnabled(name, enabled), enabled ? '开启插件' : '关闭插件')
-    const row = await verify(name, before.version, enabled)
-    if (enabled && result.application !== 'applied') throw new Error(`开启插件未热加载生效：${result.application}`)
-    return { ok: true, name, version: row.version, enabled, application: result.application }
+    const application = result.application === 'restart-required' ? 'restart-required' : 'applied'
+    const row = await verify(name, before.version, enabled, application)
+    return { ok: true, name, version: row.version, enabled, ...changeView(result) }
   }
   return { state, apply, setEnabled }
 }

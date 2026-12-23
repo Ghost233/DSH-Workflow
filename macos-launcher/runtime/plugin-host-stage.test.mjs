@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { createPluginHostController } from './station-plugin-bridge.mjs'
 import { createPluginCenter } from './plugin-center.mjs'
-import { stagedRoot, writeStagedRecord } from './plugin-staging.mjs'
+import { readStagedIndex, stagedArchivePath, stagedRoot, writeStagedRecord } from './plugin-staging.mjs'
 
 const anchor = '/Applications/Ghost DSH Station.app/Contents/Resources/node_modules/@deepseek-ai/dsh/package.json'
 
@@ -28,6 +28,7 @@ test('staged archive updates hot reload the same Host, preserve disabled state, 
   const packageDir = join(profileDir, 'node_modules', name)
   const marker = join(home, 'trace')
   const manifestPath = join(profileDir, 'package.json')
+  const dataRoot = join(home, 'data')
   const write = (path, object) => writeFileSync(path, JSON.stringify(object) + '\n')
   const newline = 'String.fromCharCode(10)'
   const indexSource = version => [
@@ -39,7 +40,8 @@ test('staged archive updates hot reload the same Host, preserve disabled state, 
     '}',
   ].join('\n')
   const trace = () => readFileSync(marker, 'utf8').split('\n').filter(Boolean)
-  const manifestFor = version => ({ name, version, type: 'module', main: './index.mjs', dsh: { bundle: { patch: './cordis.patch.yml' } } })
+  // A real peer dependency makes pnpm suffix the lockfile snapshot key; manual `${name}@${version}` rewriting cannot represent it.
+  const manifestFor = version => ({ name, version, type: 'module', main: './index.mjs', peerDependencies: { 'peer-probe': '^1.0.0' }, dsh: { bundle: { patch: './cordis.patch.yml' } } })
   const archive = (version, { broken = false } = {}) => {
     const dir = join(home, 'build-' + version), pkg = join(dir, 'package')
     mkdirSync(pkg, { recursive: true })
@@ -50,14 +52,22 @@ test('staged archive updates hot reload the same Host, preserve disabled state, 
     execFileSync('/usr/bin/tar', ['-czf', target, '-C', dir, 'package'])
     return target
   }
+  const peerDir = join(home, 'build-peer', 'package')
+  const peerTgz = join(home, 'peer-probe-1.0.0.tgz')
+  mkdirSync(peerDir, { recursive: true })
+  write(join(peerDir, 'package.json'), { name: 'peer-probe', version: '1.0.0' })
+  execFileSync('/usr/bin/tar', ['-czf', peerTgz, '-C', join(home, 'build-peer'), 'package'])
   const readyListeners = new Set()
   let ctx, center
   try {
     app.initProfile(profileDir, [name])
     mkdirSync(packageDir, { recursive: true })
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-    manifest.dependencies = { ...manifest.dependencies, [name]: '1.0.0' }
+    manifest.dependencies = { ...manifest.dependencies, [name]: '1.0.0', 'peer-probe': 'file:' + peerTgz }
     write(manifestPath, manifest)
+    const peerInstall = join(profileDir, 'node_modules', 'peer-probe')
+    mkdirSync(peerInstall, { recursive: true })
+    write(join(peerInstall, 'package.json'), { name: 'peer-probe', version: '1.0.0' })
     write(join(packageDir, 'package.json'), manifestFor('1.0.0'))
     writeFileSync(join(packageDir, 'index.mjs'), indexSource('1.0.0'))
     writeFileSync(join(packageDir, 'cordis.patch.yml'), JSON.stringify([{ insert: [{ id: name, name }] }]))
@@ -84,45 +94,62 @@ test('staged archive updates hot reload the same Host, preserve disabled state, 
     readyListeners.clear()
     const controller = createPluginHostController(ctx)
     const yaml = require('yaml')
-    const assertLock = version => {
+    const assertLock = (version, archivePath) => {
+      const spec = dependency()
+      assert.equal(spec, 'file:' + archivePath)
+      assert.equal(existsSync(archivePath), true, 'manifest file archive exists')
       const lock = yaml.parse(readFileSync(join(profileDir, 'pnpm-lock.yaml'), 'utf8'))
       const entry = lock.importers['.'].dependencies[name]
-      assert.equal(entry.specifier, version)
-      assert.equal(entry.version, version)
-      assert.ok(lock.packages[`${name}@${version}`], 'lock package resolves the durable version')
-      assert.equal(lock.packages[`${name}@${version}`].resolution.tarball, undefined)
-      assert.equal(lock.snapshots[`${name}@${version}`] !== undefined, true)
+      assert.equal(entry.specifier, spec)
+      assert.match(entry.version, /^file:/)
+      assert.match(entry.version, /\(peer-probe@/, 'the archive lock entry carries the peer suffix')
+      const base = entry.version.split('(')[0]
+      const key = name + '@' + base
+      assert.ok(lock.packages?.[key], 'pnpm owns the peer-suffixed lock package key')
+      assert.match(lock.packages[key].resolution?.integrity ?? '', /^sha(512|384|1)-/)
+      assert.equal(lock.packages[key].resolution?.tarball, base)
+      assert.ok(Object.hasOwn(lock.snapshots ?? {}, name + '@' + entry.version), 'lock snapshot resolves the peer-suffixed file archive')
+      const installed = JSON.parse(readFileSync(join(profileDir, 'node_modules', name, 'package.json'), 'utf8'))
+      assert.equal(installed.version, version)
     }
     const started = process.pid
     assert.deepEqual(trace(), ['start 1.0.0'])
     const dependency = () => JSON.parse(readFileSync(manifestPath, 'utf8')).dependencies[name]
-    const backup = label => join(home, 'backups', label + '.tgz')
+    const backup = label => join(stagedRoot(dataRoot), 'backups', label + '.tgz')
+    const stage = async (version, { broken = false, source = { kind: 'github', repository: 'acme/repo', localBinding: false, url: 'https://github.com/acme/repo/releases/download/test/' + version + '.tgz' } } = {}) => {
+      const built = archive(version, { broken }), dir = join(stagedRoot(dataRoot), 'archives')
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      const archivePath = join(dir, `${version}.tgz`)
+      copyFileSync(built, archivePath)
+      const record = await writeStagedRecord(dataRoot, { name, version, archive: `archives/${version}.tgz`, bytes: readFileSync(archivePath).length,
+        sha256: require('node:crypto').createHash('sha256').update(readFileSync(archivePath)).digest('hex'),
+        source, stagedAt: new Date().toISOString() })
+      return { ...record, archivePath }
+    }
 
-    const to2 = await controller.apply({ name, version: '2.0.0', archivePath: archive('2.0.0'),
-      previousSpec: '1.0.0', dependencySpec: '2.0.0', backupPath: backup('one') })
+    const archive2 = archive('2.0.0')
+    const to2 = await controller.apply({ name, version: '2.0.0', archivePath: archive2, backupPath: backup('one') })
     assert.equal(to2.ok, true, JSON.stringify(to2))
     assert.deepEqual(trace(), ['start 1.0.0', 'stop 1.0.0', 'start 2.0.0'])
-    assert.equal(dependency(), '2.0.0')
-    assertLock('2.0.0')
+    assertLock('2.0.0', archive2)
+    assert.equal(existsSync(backup('one')), false, 'successful backup is removed')
 
-    const to3 = await controller.apply({ name, version: '3.0.0', archivePath: archive('3.0.0'),
-      previousSpec: '2.0.0', dependencySpec: '3.0.0', backupPath: backup('two') })
+    const archive3 = archive('3.0.0')
+    const to3 = await controller.apply({ name, version: '3.0.0', archivePath: archive3, backupPath: backup('two') })
     assert.equal(to3.ok, true, JSON.stringify(to3))
     assert.deepEqual(trace(), ['start 1.0.0', 'stop 1.0.0', 'start 2.0.0', 'stop 2.0.0', 'start 3.0.0'])
-    assert.equal(dependency(), '3.0.0')
-    assertLock('3.0.0')
+    assertLock('3.0.0', archive3)
     assert.equal(process.pid, started, 'updates stay in the same Host process')
 
     const off = await controller.setEnabled({ name, enabled: false })
     assert.equal(off.enabled, false)
     assert.deepEqual(trace().slice(-1), ['stop 3.0.0'])
-    const disabledUpdate = await controller.apply({ name, version: '4.0.0', archivePath: archive('4.0.0'),
-      previousSpec: '3.0.0', dependencySpec: '4.0.0', backupPath: backup('three') })
+    const archive4 = archive('4.0.0')
+    const disabledUpdate = await controller.apply({ name, version: '4.0.0', archivePath: archive4, backupPath: backup('three') })
     assert.equal(disabledUpdate.ok, true, JSON.stringify(disabledUpdate))
     assert.equal(disabledUpdate.enabled, false)
     assert.equal((await controller.state()).bundles.find(row => row.name === name).enabled, false)
-    assert.equal(dependency(), '4.0.0')
-    assertLock('4.0.0')
+    assertLock('4.0.0', archive4)
     assert.equal(trace().some(line => line === 'start 4.0.0'), false, 'a disabled plugin stays stopped after staging apply')
     const on = await controller.setEnabled({ name, enabled: true })
     assert.equal(on.enabled, true)
@@ -130,8 +157,8 @@ test('staged archive updates hot reload the same Host, preserve disabled state, 
     assert.equal(process.pid, started)
 
     const beforeFailure = trace()
-    const failed = await controller.apply({ name, version: '5.0.0', archivePath: archive('5.0.0', { broken: true }),
-      previousSpec: '4.0.0', dependencySpec: '5.0.0', backupPath: backup('four') })
+    const staged5 = await stage('5.0.0', { broken: true })
+    const failed = await controller.apply({ name, version: '5.0.0', archivePath: staged5.archivePath, backupPath: backup('four') })
     assert.equal(failed.ok, false, JSON.stringify(failed))
     assert.equal(failed.rollbackAttempted, true)
     assert.equal(failed.restored, true, JSON.stringify(failed))
@@ -139,24 +166,14 @@ test('staged archive updates hot reload the same Host, preserve disabled state, 
     const restored = await controller.state()
     assert.equal(restored.bundles.find(row => row.name === name).version, '4.0.0')
     assert.equal(restored.bundles.find(row => row.name === name).enabled, true)
-    assert.equal(dependency(), '4.0.0')
+    assertLock('4.0.0', backup('four'))
+    assert.equal(existsSync(backup('four')), true, 'failed restore keeps the backup archive as the declared provenance')
     const afterFailure = trace()
     assert.deepEqual(afterFailure, [...beforeFailure, 'stop 4.0.0', 'start 4.0.0'], 'old plugin restarts after failed new plugin')
     assert.equal(process.pid, started)
-    assertLock('4.0.0')
 
     // Exercise the Station center's one-click enable of a disabled plugin with a staged newer archive.
-    const dataRoot = join(home, 'data')
     const packageConfig = { npmStartup: 'profile', registry: 'https://registry.npmjs.org/', plugins: [] }
-    const stage = (version, { broken = false, source = { kind: 'npm', registry: 'https://registry.npmjs.org/' } } = {}) => {
-      const built = archive(version, { broken }), dir = join(stagedRoot(dataRoot), 'archives')
-      mkdirSync(dir, { recursive: true, mode: 0o700 })
-      const archivePath = join(dir, `${version}.tgz`)
-      copyFileSync(built, archivePath)
-      return writeStagedRecord(dataRoot, { name, version, archive: `archives/${version}.tgz`, bytes: readFileSync(archivePath).length,
-        sha256: require('node:crypto').createHash('sha256').update(readFileSync(archivePath)).digest('hex'),
-        source, stagedAt: new Date().toISOString() })
-    }
     center = createPluginCenter({ resources: home, home, dataRoot, profileDir,
       probeHost: async () => ({ available: true, ...(await controller.state()) }),
       applyHost: fields => controller.apply(fields),
@@ -167,7 +184,7 @@ test('staged archive updates hot reload the same Host, preserve disabled state, 
     await center.refresh()
     await center.act(name, 'disable')
     assert.equal((await controller.state()).bundles.find(row => row.name === name).enabled, false)
-    await stage('6.0.0')
+    const staged6 = await stage('6.0.0')
     await center.refresh()
     const enabledPending = await center.act(name, 'enable')
     assert.equal(enabledPending.ok, true, JSON.stringify(enabledPending))
@@ -177,11 +194,16 @@ test('staged archive updates hot reload the same Host, preserve disabled state, 
     assert.equal(enabledState.version, '6.0.0')
     assert.equal(enabledState.enabled, true)
     assert.equal(trace().at(-1), 'start 6.0.0')
-    assertLock('6.0.0')
+    assertLock('6.0.0', staged6.archivePath)
+    const installed6 = (await readStagedIndex(dataRoot)).records[name]
+    assert.equal(installed6.version, '6.0.0'); assert.equal(installed6.source.kind, 'github'); assert.equal(typeof installed6.installedAt, 'string')
+    assert.equal(existsSync(stagedArchivePath(dataRoot, installed6)), true, 'installed archive is retained as provenance')
+    const row6 = center.view().rows.find(row => row.name === name)
+    assert.equal(row6.managed, true); assert.equal(row6.provenance, 'github'); assert.equal(row6.pending, false)
 
     // Failure of an explicitly requested enable must restore the original disabled state and durable dependency.
     await center.act(name, 'disable')
-    await stage('7.0.0', { broken: true })
+    const staged7 = await stage('7.0.0', { broken: true })
     await center.refresh()
     const failedEnable = await center.act(name, 'enable')
     assert.equal(failedEnable.ok, false, JSON.stringify(failedEnable))
@@ -192,28 +214,33 @@ test('staged archive updates hot reload the same Host, preserve disabled state, 
     assert.equal(rollbackState.version, '6.0.0')
     assert.equal(rollbackState.enabled, false)
     assert.equal(trace().some(line => line === 'start 7.0.0'), false)
-    assert.equal(dependency(), '6.0.0')
-    assertLock('6.0.0')
+    const backup7 = dependency().slice(5)
+    assert.match(backup7, /backups[\\/].*-7\.0\.0\.tgz|backups[\\/].*\.tgz/)
+    assertLock('6.0.0', backup7)
+    const pending7 = (await readStagedIndex(dataRoot)).records[name]
+    assert.equal(pending7.version, '7.0.0'); assert.equal(pending7.source.kind, 'github'); assert.equal(pending7.installedAt, undefined, 'failure keeps the pending record and clears no provenance')
+    assert.equal(existsSync(staged7.archivePath), true)
+    const rowAfterFailure = center.view().rows.find(row => row.name === name)
+    assert.equal(rowAfterFailure.managed, true); assert.equal(rowAfterFailure.pending, true); assert.equal(rowAfterFailure.stagedVersion, '7.0.0')
 
     // Same real Host and same center: apply an archive whose staged source is a GitHub Release.
     const releaseUrl = 'https://github.com/acme/repo/releases/download/v8.0.0/' + name + '-8.0.0.tgz'
-    await stage('8.0.0', { source: { kind: 'github', repository: 'acme/repo', localBinding: false, url: releaseUrl } })
+    const staged8 = await stage('8.0.0', { source: { kind: 'github', repository: 'acme/repo', localBinding: false, url: releaseUrl } })
     await center.refresh()
     const githubPending = center.view().rows.find(row => row.name === name)
     assert.equal(githubPending.pending, true); assert.equal(githubPending.stagedSource, 'github')
+    assert.equal(githubPending.provenance, 'github')
     const enabledGithub = await center.act(name, 'enable')
     assert.equal(enabledGithub.ok, true, JSON.stringify(enabledGithub))
     assert.equal(enabledGithub.plugins.busy, false)
     const githubState = (await controller.state()).bundles.find(row => row.name === name)
     assert.equal(githubState.version, '8.0.0'); assert.equal(githubState.enabled, true)
     assert.equal(trace().at(-1), 'start 8.0.0')
-    assert.equal(dependency(), releaseUrl)
-    const githubLock = yaml.parse(readFileSync(join(profileDir, 'pnpm-lock.yaml'), 'utf8'))
-    assert.equal(githubLock.importers['.'].dependencies[name].specifier, releaseUrl)
-    assert.equal(githubLock.importers['.'].dependencies[name].version, releaseUrl)
-    assert.match(githubLock.packages[`${name}@${releaseUrl}`].resolution.integrity, /^sha512-/)
-    assert.equal(githubLock.packages[`${name}@${releaseUrl}`].resolution.tarball, releaseUrl)
-    assert.equal(githubLock.snapshots[`${name}@${releaseUrl}`] !== undefined, true)
+    assertLock('8.0.0', staged8.archivePath)
+    const installed8 = (await readStagedIndex(dataRoot)).records[name]
+    assert.equal(installed8.version, '8.0.0'); assert.equal(installed8.source.kind, 'github'); assert.equal(typeof installed8.installedAt, 'string')
+    const row8 = center.view().rows.find(row => row.name === name)
+    assert.equal(row8.managed, true); assert.equal(row8.provenance, 'github'); assert.equal(row8.pending, false)
     assert.equal(process.pid, started)
   } finally {
     if (center) await center.close()

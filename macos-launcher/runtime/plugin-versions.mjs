@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { readPluginConfiguration, readStartupChecklist } from './plugin-configuration.mjs'
 import { pluginDependencySpec, isProfilePlugin } from './delivery-manifest.mjs'
 import { fetchGitHubPluginLatest, isGitHubReleaseDependency } from './github-release-plugins.mjs'
+import { readStagedIndex, stationProvenance } from './plugin-staging.mjs'
 const packageName = value => typeof value === 'string' && /^(?:@[a-z0-9_][a-z0-9._-]*\/)?[a-z0-9_][a-z0-9._-]*$/i.test(value)
 export const exactVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value)
 export const isRegistryDependency = (name, spec) => packageName(name) && typeof spec === 'string' && !/[:/#]/.test(spec)
@@ -121,6 +122,8 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
     || existsSync(join(home, 'profiles/desktop/package.json')) ? 'desktop' : 'web'))
   const profileSource = 'DSH 当前配置'
   const profileManifest = await jsonFile(join(profile, 'package.json'))
+  const stagedRecords = dataRoot ? (await readStagedIndex(dataRoot).catch(() => ({ records: {} }))).records ?? {} : {}
+  const provenanceOf = new Map()
   const githubCatalog = configuration?.npmStartup === 'profile' ? await githubSources(resources, dataRoot) : []
   for (const [name, spec] of Object.entries(profileManifest?.dependencies ?? {})) {
     if (!packageName(name) || typeof spec !== 'string') continue
@@ -136,12 +139,17 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
     if (installed?.dsh?.bundle) installedBundles.add(name)
     const source = githubCatalog.find(item => item.package === name)
     const githubBindable = profile === join(home, 'profiles/desktop') && canBindGithubPlugin(configuration, name, installed, source && !source.localBinding)
-    const local = /[:/#]|^git\+/.test(spec)
+    const provenance = await stationProvenance({ dataRoot, profileDir: profile, declared: spec, record: stagedRecords[name] }).catch(() => undefined)
+    if (provenance) provenanceOf.set(name, provenance)
+    const local = !provenance && /[:/#]|^git\+/.test(spec)
     rows.push({ source: profileSource, name, githubBindable, current: current ?? null,
       latest: null, status: local ? 'local' : current ? 'installed' : 'unknown',
       supportedDsh: declaredDshVersions(installed),
       latestSupportedDsh: latestDeclaredDsh(installed),
-      note: local ? '本地或 Git 依赖；在 DSH 插件页面管理' : current ? '实际安装版本；不查询 npm latest' : '未找到实际安装包；不把依赖声明当成实际版本' })
+      ...(provenance ? { provenance: provenance.kind } : {}),
+      note: local ? '本地或 Git 依赖；在 DSH 插件页面管理'
+        : provenance ? `实际安装版本；由 Station 以 file 归档保存（原 ${provenance.kind === 'npm' ? 'npm Registry' : 'GitHub Release'} 来源）`
+        : current ? '实际安装版本；不查询 npm latest' : '未找到实际安装包；不把依赖声明当成实际版本' })
   }
   for (const name of profileManifest?.dsh?.profile?.bundles ?? []) {
     if (typeof name !== 'string' || rows.some(row => row.name === name)) continue
@@ -217,8 +225,10 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
         row.status = row.current === null ? 'unknown' : 'installed'
         row.note = row.current === null ? '未找到 DSH profile 安装包' : '使用 DSH profile 当前版本；在 DSH 插件页面更新'
       }
+      const original = provenanceOf.get(row.name)
+      if (original) row.declared = `file 归档（原 ${original.kind === 'npm' ? 'npm Registry' : 'GitHub Release'} 来源）`
       const declared = profileManifest?.dependencies?.[row.name]
-      if (isRegistryDependency(row.name, declared)) npmRows.push(row)
+      if (isRegistryDependency(row.name, declared) || provenanceOf.get(row.name)?.kind === 'npm') npmRows.push(row)
       continue
     }
     const configuredTarget = configuredPlugin?.version
@@ -228,7 +238,9 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
     row.expected = exactVersion(target) ? target : null
     const declared = profileManifest?.dependencies?.[row.name] ?? null
     const expectedDeclaration = configuredPlugin ? pluginDependencySpec(configuredPlugin) : row.expected
-    row.declared = configuredPlugin?.source === 'git' && declared === expectedDeclaration ? 'GitHub 固定提交'
+    const original = provenanceOf.get(row.name)
+    row.declared = original ? `file 归档（原 ${original.kind === 'npm' ? 'npm Registry' : 'GitHub Release'} 来源）`
+      : configuredPlugin?.source === 'git' && declared === expectedDeclaration ? 'GitHub 固定提交'
       : exactVersion(declared) ? declared : declared === null ? null
       : /^(?:file:|link:|workspace:)/.test(declared) ? '本地引用' : '非精确版本引用'
     if (row.status === 'error') continue
@@ -272,7 +284,7 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
       row.latest = await fetchLatest(row.name, configuration.registry)
       const spec = profileManifest?.dependencies?.[row.name]
       if (configuration.npmStartup === 'profile' && row.source === profileSource && row.status === 'installed'
-        && installedBundles.has(row.name) && !row.name.startsWith('@deepseek-ai/dsh-') && isRegistryDependency(row.name, spec)
+        && installedBundles.has(row.name) && !row.name.startsWith('@deepseek-ai/dsh-') && (isRegistryDependency(row.name, spec) || provenanceOf.get(row.name)?.kind === 'npm')
         && compareVersions(row.latest, row.current) === 1) {
         row.updatable = true
         row.note = '可在 Station 更新，更新后由 DSH 加载'
@@ -286,8 +298,10 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
       const row = existing ?? { name: item.package, current: null, expected: null, latest: null, status: 'unknown', updatable: false }
       if (!existing) rows.push(row)
       row.source = 'GitHub Release · ' + item.repository
+      const original = provenanceOf.get(item.package)
+      const provenanceGithub = original?.kind === 'github' && (!original.repository || original.repository === item.repository)
       const tracked = installedBundles.has(item.package)
-        && (item.localBinding ? row.githubBindable : isGitHubReleaseDependency(item, profileManifest?.dependencies?.[item.package], row.current))
+        && (provenanceGithub || (item.localBinding ? row.githubBindable : isGitHubReleaseDependency(item, profileManifest?.dependencies?.[item.package], row.current)))
       if (item.localBinding && row.githubBindable) {
         row.githubRepository = item.repository
         row.githubTagPrefix = item.tagPrefix ?? null

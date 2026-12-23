@@ -1,5 +1,7 @@
 # Station 插件暂存、单插件切换与取消下载
 
+> 后续在分支 `feat/plugin-stage-simplify` 已移除手写锁文件改写，npm 使用 DSH 原生 `updateBundle`，来源记录与 restart-required 结果见[简化记录](2026-12-24-plugin-stage-simplify.md)。
+
 日期：2026-12-24。分支：`feat/plugin-stage-switch`。
 
 ## 结论

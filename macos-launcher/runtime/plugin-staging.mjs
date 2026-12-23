@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 
 const packageName = value => typeof value === 'string' && /^(?:@[a-z0-9_][a-z0-9._-]*\/)?[a-z0-9_][a-z0-9._-]*$/i.test(value)
@@ -23,6 +23,26 @@ export function stagedArchivePath(dataRoot, record) {
   const rel = relative(root, path)
   if (!rel || rel.startsWith('..') || isAbsolute(rel) || !path.endsWith('.tgz')) return undefined
   return path
+}
+
+/** Resolve a profile dependency's file: spec only when it points at a real .tgz archive inside Station's private staging tree. */
+export async function stagedFileSpecPath(dataRoot, profileDir, spec) {
+  if (!dataRoot || typeof profileDir !== 'string' || typeof spec !== 'string' || !spec.startsWith('file:') || spec.length > 4096) return undefined
+  const candidate = resolve(profileDir, spec.slice(5))
+  if (!candidate.endsWith('.tgz')) return undefined
+  let root, path
+  try { [root, path] = await Promise.all([realpath(stagedRoot(dataRoot)), realpath(candidate)]) } catch { return undefined }
+  const rel = relative(root, path)
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return undefined
+  try { if (!(await stat(path)).isFile()) return undefined } catch { return undefined }
+  return path
+}
+
+/** The original npm/GitHub provenance for a Station-managed profile whose saved dependency is a staged file archive or rollback backup. */
+export async function stationProvenance({ dataRoot, profileDir, declared, record }) {
+  if (!record || !record.source || !['npm', 'github'].includes(record.source.kind)) return undefined
+  if (!(await stagedFileSpecPath(dataRoot, profileDir, declared))) return undefined
+  return record.source
 }
 
 /** Read the durable index of verified, staged-only archives. An absent index is empty. */
@@ -62,7 +82,8 @@ export async function writeStagedRecord(dataRoot, record) {
   return serialize(dataRoot, async () => {
     const index = await readStagedIndex(dataRoot)
     const clean = { name: record.name, version: record.version, archive: record.archive, bytes: record.bytes,
-      sha256: record.sha256, source: record.source, stagedAt: record.stagedAt }
+      sha256: record.sha256, source: record.source, stagedAt: record.stagedAt,
+      ...(typeof record.installedAt === 'string' && !Number.isNaN(Date.parse(record.installedAt)) ? { installedAt: record.installedAt } : {}) }
     await writeIndex(dataRoot, { ...index.records, [record.name]: clean })
     return clean
   })
