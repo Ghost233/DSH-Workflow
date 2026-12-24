@@ -21,7 +21,7 @@ function readLine(path, limit) {
   }
 }
 
-function environment(directory, env) {
+export function environment(directory, env) {
   if (!directory || !isAbsolute(directory)) return env
   let login = readLine(join(directory, '.ghswitch'), 128)
   if (login === undefined) {
