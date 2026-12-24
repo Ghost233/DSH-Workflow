@@ -173,14 +173,15 @@ test('profile versions report registry latest separately from installed and pack
     requested.push(url.href)
     if (url.pathname.includes(optional)) throw new Error('registry temporarily unavailable')
     const name = url.pathname.includes(missing) ? missing : url.pathname.includes(liveCompact) ? liveCompact : tracked
-    return Response.json({ name, version: '2.3.4' })
+    return Response.json({ name, 'dist-tags': { latest: '2.3.4' }, versions: { '2.3.4': { name, version: '2.3.4' } },
+      time: { '2.3.4': '2020-01-01T00:00:00.000Z' } })
   })
   const report = await checkPluginVersions({ resourcesRoot: resources, home })
   const byName = Object.fromEntries(report.rows.map(row => [row.name, row]))
   assert.equal(byName[liveCompact].current, '1.1.12')
   assert.equal(byName[liveCompact].source, 'DSH 当前配置')
   assert.equal(byName[liveCompact].updatable, true)
-  assert.deepEqual(requested.sort(), [tracked, missing, optional, liveCompact].map(name => `${registry}${encodeURIComponent(name)}/latest`).sort())
+  assert.deepEqual(requested.sort(), [tracked, missing, optional, liveCompact].map(name => `${registry}${encodeURIComponent(name)}`).sort())
   assert.equal(byName[tracked].current, installed[tracked])
   assert.equal(byName[tracked].expected, null)
   assert.equal(byName[tracked].latest, '2.3.4', 'latest is the npm tag, even if the installed prerelease is newer')
@@ -210,6 +211,76 @@ test('profile versions report registry latest separately from installed and pack
   assert.equal(localReport.rows.find(row => row.name === tracked).current, installed[tracked])
   assert.equal(localReport.rows.find(row => row.name === optional).updatable, true)
   assert.equal(localReport.rows.find(row => row.name === 'user-checklist-plugin').latest, '2.3.4')
+})
+
+test('npm latest skips releases newer than pnpm minimumReleaseAge or without a usable time', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-release-age-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const resources = join(root, 'resources'), workflow = join(resources, 'workflow'), home = join(root, 'home')
+  const profile = join(home, 'profiles/desktop'), name = 'release-age-plugin'
+  const registry = 'https://registry.example.test/npm/', checkedAt = new Date('2026-12-24T12:00:00.000Z')
+  await mkdir(workflow, { recursive: true })
+  await mkdir(join(profile, 'node_modules', name), { recursive: true })
+  const configBytes = JSON.stringify({ registry, npmStartup: 'profile', plugins: [] })
+  await writeFile(join(workflow, 'project-plugins.json'), configBytes)
+  await writeFile(join(workflow, 'project-plugins.lock.json'), JSON.stringify({ schema: 1, harnessVersion: '0.3.0-rc.5', registry,
+    manifestSha256: createHash('sha256').update(configBytes).digest('hex'), plugins: [] }))
+  await writeFile(join(workflow, 'dsh-runtime.json'), JSON.stringify({ version: '0.3.0-rc.5' }))
+  await writeFile(join(profile, 'package.json'), JSON.stringify({ dependencies: { [name]: '^1.0.0' },
+    dsh: { profile: { bundles: [name] } } }))
+  await writeFile(join(profile, 'node_modules', name, 'package.json'), JSON.stringify({ name, version: '1.0.0', dsh: { bundle: {} } }))
+  const policyPath = join(profile, 'pnpm-workspace.yaml')
+  const at = ms => new Date(checkedAt.getTime() - ms).toISOString()
+  let times = { '2.0.0': at(30 * 60_000), '1.4.0': at(2 * 60 * 60_000), '1.2.0': at(6 * 60 * 60_000) }
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url.href)
+    return Response.json({ name, 'dist-tags': { latest: '2.0.0' },
+      versions: Object.fromEntries(['1.2.0', '1.3.0', '1.4.0', '2.0.0'].map(version => [version, { name, version }])), time: times })
+  })
+  const report = async (options = {}) => checkPluginVersions({ resourcesRoot: resources, home, now: () => checkedAt, ...options })
+  const row = async () => (await report()).rows.find(item => item.name === name)
+  await writeFile(policyPath, 'minimumReleaseAge: 60 # minutes\nminimumReleaseAgeExclude:\n  - release-age-plugin@2.0.0\n')
+  let current = await row()
+  assert.equal(current.latest, null, 'a restricted latest must not trigger an older update offer')
+  assert.equal(current.updatable, false)
+  assert.deepEqual(requests.at(-1), registry + encodeURIComponent(name), 'the registry packument carries the time map')
+
+  const dataRoot = join(root, 'data')
+  const stagedIndex = join(dataRoot, 'plugin-staging', 'index.json')
+  await mkdir(join(dataRoot, 'plugin-staging', 'archives'), { recursive: true })
+  const staged = version => writeFile(stagedIndex, JSON.stringify({ schema: 1, records: { [name]: { name, version,
+    archive: `archives/${version}.tgz`, bytes: 1, sha256: 'a'.repeat(64), source: { kind: 'npm', registry }, stagedAt: checkedAt.toISOString() } } }))
+  await staged('2.0.0')
+  let stagedRow = (await report({ dataRoot })).rows.find(item => item.name === name)
+  assert.equal(stagedRow.stagedReleaseAllowed, false, 'a historical stage newer than the policy is not eligible before apply')
+  assert.equal(stagedRow.latest, null)
+  await staged('1.4.0')
+  stagedRow = (await report({ dataRoot })).rows.find(item => item.name === name)
+  assert.equal(stagedRow.stagedReleaseAllowed, true)
+
+  times = { '2.0.0': at(30 * 60_000), '1.2.0': at(6 * 60 * 60_000) }
+  current = await row()
+  assert.equal(current.latest, null)
+  times = {}
+  assert.equal((await row()).latest, null, 'missing publish time hides latest')
+  await writeFile(policyPath, 'minimumReleaseAge: 60\n')
+  times = { '2.0.0': at(60 * 60_000), '1.4.0': at(2 * 60 * 60_000), '1.2.0': at(6 * 60 * 60_000) }
+  current = await row()
+  assert.equal(current.latest, '2.0.0', 'a release exactly at the age boundary is allowed, matching pnpm')
+
+  await rm(policyPath)
+  times = { '2.0.0': at(60 * 60_000), '1.4.0': at(2 * 60 * 60_000), '1.2.0': at(6 * 60 * 60_000) }
+  current = await row()
+  assert.equal(current.latest, null, 'without an explicit setting pnpm defaults to 1440 minutes')
+  assert.equal(current.latestStatus, undefined, 'age filtering is a silent skip, not a registry error')
+  assert.equal(current.updatable, false)
+
+  await writeFile(policyPath, 'minimumReleaseAge: 0\n')
+  times = {}
+  current = await row()
+  assert.equal(current.latest, '2.0.0', 'an explicit zero preserves the tagged latest even without time metadata')
+  assert.equal(current.updatable, true)
 })
 
 test('DSH support text uses only compatibility declared by the package', () => {

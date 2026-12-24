@@ -57,8 +57,11 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
       const managed = Boolean(installSource && typeof declared === 'string' && row.current && row.status === 'installed'
         && !isOfficialProfileCompanion(row.name))
       const pendingSource = record?.source?.kind === installSource && (installSource !== 'github' || record.source.repository === github.repository)
+      const npmPendingAllowed = installSource !== 'npm' || row.stagedReleaseAllowed === true
+        || (row.stagedReleaseAllowed === undefined && record && exactVersion(record.version)
+          && exactVersion(row.latest) && compareVersions(record.version, row.latest) <= 0)
       const pending = Boolean(managed && record && exactVersion(record.version) && compareVersions(record.version, row.current) === 1
-        && record.archive && pendingSource)
+        && record.archive && pendingSource && npmPendingAllowed)
       const enabled = managed ? enabledIn(row, hostState, selected) : false
       const job = downloads.get(row.name)
       const downloading = job && active(job.phase)
@@ -214,7 +217,7 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
   async function performAct(name, action) {
     try {
       const host = await refreshHostOrThrow()
-      const row = rows.find(item => item.name === name)
+      let row = rows.find(item => item.name === name)
       if (!row?.managed) throw new Error('仅可切换当前 DSH profile 里由 Station 管理的插件')
       const manifest = await jsonFile(join(profileDir, 'package.json'))
       const selected = new Set(manifest?.dsh?.profile?.bundles ?? [])
@@ -224,6 +227,13 @@ export function createPluginCenter({ resources, home, dataRoot, profileDir, idle
       if (action === 'restart' && (!enabled || !row.pending)) throw new Error('只有已开启且有待生效新版的插件才需要重启')
       operation = { kind: 'action', action, name, ok: null, at: now().toISOString() }; emit()
       let result
+      if (action !== 'disable' && row.pending && row.provenance === 'npm') {
+        // Re-read the registry age policy before the Host may stop the plugin for a staged version.
+        await refresh({ hostState: host })
+        row = rows.find(item => item.name === name)
+        if (!row?.managed) throw new Error('仅可切换当前 DSH profile 里由 Station 管理的插件')
+        if (action === 'restart' && !row.pending) throw new Error('暂存版本已不满足更新条件，请刷新后重试')
+      }
       if (action === 'disable') {
         result = await enableHost(name, false)
         if (!result?.ok) throw new Error(result?.error || '关闭插件失败')

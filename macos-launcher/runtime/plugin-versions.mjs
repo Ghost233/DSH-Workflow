@@ -62,6 +62,48 @@ export function declaredDshVersions(manifest) {
   return releases.length ? `${releases.join('、')}（明确标注）` : '未声明'
 }
 
+export const DEFAULT_MINIMUM_RELEASE_AGE_MINUTES = 1440
+const releaseAgeMinutes = value => {
+  if (typeof value !== 'number' && typeof value !== 'string') return undefined
+  const text = String(value).trim()
+  if (!text || text.startsWith('#')) return undefined
+  const minutes = Number(text)
+  return Number.isFinite(minutes) && minutes >= 0 ? minutes : undefined
+}
+
+/** The numeric pnpm release-age setting from the profile, or its default. */
+export async function readMinimumReleaseAge(profileDir, env = process.env) {
+  let workspace
+  try { workspace = await readFile(join(profileDir, 'pnpm-workspace.yaml'), 'utf8') }
+  catch (error) { if (error.code !== 'ENOENT') throw error }
+  if (workspace !== undefined) {
+    const setting = workspace.split(/\r?\n/).find(line => /^minimumReleaseAge\s*:/.test(line))
+    if (setting) {
+      const raw = setting.replace(/^minimumReleaseAge\s*:/, '').trim()
+      let value = raw
+      if (raw.startsWith('"') || raw.startsWith("'")) {
+        const end = raw.indexOf(raw[0], 1)
+        if (end > 0) value = raw.slice(1, end)
+      } else value = raw.replace(/\s+#.*$/, '').trim()
+      const configured = releaseAgeMinutes(value)
+      if (configured !== undefined) return configured
+    }
+  }
+  const fromEnv = Object.entries(env).find(([key]) => key.toLowerCase() === 'pnpm_config_minimum_release_age')?.[1]
+  return releaseAgeMinutes(fromEnv) ?? DEFAULT_MINIMUM_RELEASE_AGE_MINUTES
+}
+
+// Only the numeric policy pre-filters hints; pnpm's per-package exclusions never make an earlier offer here.
+export function npmReleaseAllowed(time, version, { minimumReleaseAge = DEFAULT_MINIMUM_RELEASE_AGE_MINUTES, now = new Date() } = {}) {
+  if (!exactVersion(version)) return false
+  const minutes = releaseAgeMinutes(minimumReleaseAge)
+  if (minutes === undefined) return false
+  if (minutes === 0) return true
+  const published = typeof time?.[version] === 'string' ? Date.parse(time[version]) : NaN
+  const checkedAt = now instanceof Date ? now.getTime() : new Date(now).getTime()
+  return Number.isFinite(published) && Number.isFinite(checkedAt) && published <= checkedAt - minutes * 60_000
+}
+
 export function latestDeclaredDsh(manifest) {
   if (!manifest) return '无法读取'
   const compatibility = manifest.dsh?.compatibility
@@ -77,16 +119,19 @@ async function installedPackage(profile, name) {
   return manifest?.name === name && typeof manifest.version === 'string' ? manifest : undefined
 }
 
-async function fetchNpmLatest(name, registry) {
-  const response = await fetch(new URL(`${encodeURIComponent(name)}/latest`, registry.endsWith('/') ? registry : `${registry}/`), {
+async function fetchNpmLatest(name, registry, policy = {}) {
+  const response = await fetch(new URL(encodeURIComponent(name), registry.endsWith('/') ? registry : `${registry}/`), {
+    headers: { accept: 'application/json' },
     signal: AbortSignal.timeout(5000),
   })
   if (!response.ok) throw new Error(`Registry HTTP ${response.status}`)
-  const manifest = await response.json()
-  if (manifest?.name !== name || typeof manifest.version !== 'string' || !exactVersion(manifest.version)) {
-    throw new Error('Invalid npm latest metadata')
-  }
-  return manifest.version
+  const packument = await response.json()
+  const latest = packument?.['dist-tags']?.latest
+  if (packument?.name !== name || !packument.versions || typeof packument.versions !== 'object' || Array.isArray(packument.versions)
+    || typeof latest !== 'string' || !exactVersion(latest)) throw new Error('Invalid npm registry metadata')
+  const allows = version => exactVersion(version) && Object.hasOwn(packument.versions, version)
+    && npmReleaseAllowed(packument.time, version, policy)
+  return { version: allows(latest) ? latest : null, allows }
 }
 
 // These two optional official bundles are installed in the profile, but
@@ -108,7 +153,7 @@ export async function fetchOfficialProfileCompanion(name, version, registry) {
 /** Read installed versions and query the configured release channel. */
 export async function checkPluginVersions({ resourcesRoot, dataRoot, home = process.env.DSH_HOME || join(homedir(), '.dsh'),
   profileName, fetchLatest = fetchNpmLatest, fetchGitHubLatest = fetchGitHubPluginLatest,
-  fetchOfficial = fetchOfficialProfileCompanion } = {}) {
+  fetchOfficial = fetchOfficialProfileCompanion, now = () => new Date() } = {}) {
   const resources = resolve(resourcesRoot)
   const workflow = join(resources, 'workflow')
   const rows = []
@@ -120,6 +165,8 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
   const required = new Set(await readStartupChecklist(dataRoot, configuration, resources))
   const profile = join(home, 'profiles', profileName ?? (configuration?.npmStartup === 'profile'
     || existsSync(join(home, 'profiles/desktop/package.json')) ? 'desktop' : 'web'))
+  const at = now()
+  const releasePolicy = { minimumReleaseAge: await readMinimumReleaseAge(profile), now: at }
   const profileSource = 'DSH 当前配置'
   const profileManifest = await jsonFile(join(profile, 'package.json'))
   const stagedRecords = dataRoot ? (await readStagedIndex(dataRoot).catch(() => ({ records: {} }))).records ?? {} : {}
@@ -281,7 +328,11 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
   }
   await Promise.all(npmRows.filter(row => !githubNames.has(row.name)).map(async row => {
     try {
-      row.latest = await fetchLatest(row.name, configuration.registry)
+      const release = await fetchLatest(row.name, configuration.registry, releasePolicy)
+      const info = release && typeof release === 'object' ? release : { version: release }
+      row.latest = typeof info.version === 'string' ? info.version : null
+      const staged = stagedRecords[row.name]
+      if (staged && typeof info.allows === 'function') row.stagedReleaseAllowed = Boolean(exactVersion(staged.version) && info.allows(staged.version))
       const spec = profileManifest?.dependencies?.[row.name]
       if (configuration.npmStartup === 'profile' && row.source === profileSource && row.status === 'installed'
         && installedBundles.has(row.name) && !row.name.startsWith('@deepseek-ai/dsh-') && (isRegistryDependency(row.name, spec) || provenanceOf.get(row.name)?.kind === 'npm')
@@ -290,7 +341,7 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
         row.note = '可在 Station 更新，更新后由 DSH 加载'
       }
     }
-    catch { row.latestStatus = 'unavailable' }
+    catch { row.latestStatus = 'unavailable'; if (stagedRecords[row.name]) row.stagedReleaseAllowed = false }
   }))
   if (githubCatalog.length) {
     await Promise.all(githubCatalog.map(async item => {
@@ -325,8 +376,8 @@ export async function checkPluginVersions({ resourcesRoot, dataRoot, home = proc
       } catch { row.latestStatus = 'unavailable' }
     }))
   }
-  return { checkedAt: new Date().toISOString(), rows, actualScope: 'installed-files', policy: configuration?.npmStartup === 'profile'
-    ? '插件通过 DSH profile 管理；最新版本来自 npm latest 或指定插件的 GitHub 稳定发布。本地盘点不代表已经在 Host 加载。'
+  return { checkedAt: at.toISOString(), rows, actualScope: 'installed-files', policy: configuration?.npmStartup === 'profile'
+    ? '插件通过 DSH profile 管理；最新版本来自 npm latest（已按 pnpm minimumReleaseAge 跳过过新或时间不明的版本）或指定插件的 GitHub 稳定发布。本地盘点不代表已经在 Host 加载。'
     : '随本仓库 DMG 统一更新；本地盘点不代表已经在 Host 加载' }
 }
 

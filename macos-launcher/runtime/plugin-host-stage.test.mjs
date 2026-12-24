@@ -241,6 +241,31 @@ test('staged archive updates hot reload the same Host, preserve disabled state, 
     assert.equal(installed8.version, '8.0.0'); assert.equal(installed8.source.kind, 'github'); assert.equal(typeof installed8.installedAt, 'string')
     const row8 = center.view().rows.find(row => row.name === name)
     assert.equal(row8.managed, true); assert.equal(row8.provenance, 'github'); assert.equal(row8.pending, false)
+
+    // A historical npm stage is rechecked before a restart: a disallowed route stays hidden and stops no real plugin.
+    const staged9 = await stage('9.0.0', { source: { kind: 'npm', registry: 'https://registry.npmjs.org/' } })
+    let npmStageAllowed = false
+    await center.close()
+    center = createPluginCenter({ resources: home, home, dataRoot, profileDir,
+      probeHost: async () => ({ available: true, ...(await controller.state()) }),
+      applyHost: fields => controller.apply(fields),
+      enableHost: (packageName, enabled) => controller.setEnabled({ name: packageName, enabled }),
+      readConfig: async () => packageConfig, readSources: async () => [], checkVersions: async () => ({ checkedAt: new Date().toISOString(), rows: [{
+        source: 'DSH 当前配置', name, current: '8.0.0', latest: '9.0.0', updatable: true, status: 'installed', note: '', expected: null, githubBindable: false,
+        stagedReleaseAllowed: npmStageAllowed }] }) })
+    await center.refresh()
+    const blockedNpm = center.view().rows.find(row => row.name === name)
+    assert.equal(blockedNpm.managed, true); assert.equal(blockedNpm.provenance, 'npm')
+    assert.equal(blockedNpm.pending, false, 'an aged-out npm stage is not a pending restart')
+    const beforeBlocked = trace()
+    const blockedApply = await center.act(name, 'restart')
+    assert.equal(blockedApply.ok, false)
+    assert.deepEqual(trace(), beforeBlocked, 'the age recheck rejects before the real Host stops the plugin')
+    assert.equal((await controller.state()).bundles.find(row => row.name === name).version, '8.0.0')
+    npmStageAllowed = true
+    await center.refresh()
+    assert.equal(center.view().rows.find(row => row.name === name).pending, true)
+    assert.equal(existsSync(staged9.archivePath), true)
     assert.equal(process.pid, started)
   } finally {
     if (center) await center.close()

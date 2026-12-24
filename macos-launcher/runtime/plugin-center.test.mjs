@@ -34,7 +34,7 @@ async function server(t, routes) {
   const base = 'http://127.0.0.1:' + http.address().port
   return (url, options = {}) => fetch(base + new URL(url).pathname, options)
 }
-function setup(t, { alphaRoute, hang = false, idleTimeoutMs = 300 } = {}) {
+function setup(t, { alphaRoute, hang = false, idleTimeoutMs = 300, checkVersions } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'station-center-')), profileDir = join(root, 'profiles/desktop'), dataRoot = join(root, 'data')
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const alpha = archive('alpha', '2.0.0'), beta = archive('beta', '1.2.0')
@@ -59,7 +59,7 @@ function setup(t, { alphaRoute, hang = false, idleTimeoutMs = 300 } = {}) {
   const create = async () => {
     await ready
     center = createPluginCenter({ resources: root, home: root, dataRoot, profileDir, idleTimeoutMs, request,
-      checkVersions: async () => ({ checkedAt: new Date().toISOString(), rows: rows() }),
+      checkVersions: checkVersions ?? (async () => ({ checkedAt: new Date().toISOString(), rows: rows() })),
       readConfig: async () => ({ npmStartup: 'profile', registry: 'https://registry.test/', plugins: [] }),
       readSources: async () => [{ package: 'beta', repository: 'acme/beta', localBinding: false }],
       fetchGithub: async () => ({ version: '1.2.0', url: 'https://github.com/acme/beta/releases/download/v1.2.0/beta-1.2.0.tgz', size: beta.bytes.length, digest: 'sha256:' + beta.sha256 }),
@@ -131,4 +131,32 @@ test('action reservations are synchronous, busy clears before returned snapshot,
   const batch = center.restartPending()
   await assert.rejects(center.act('alpha', 'disable'), /正在切换插件/)
   const many = await batch; assert.equal(many.ok, true); assert.equal(many.plugins.busy, false); assert.equal(many.plugins.operation.kind, 'batch')
+})
+
+test('staged npm updates stay hidden and are rechecked before the Host may stop the plugin', async t => {
+  let allowed = true
+  const f = setup(t, { checkVersions: async () => ({ checkedAt: new Date().toISOString(), rows: [
+    { source: 'DSH 当前配置', name: 'alpha', current: '1.0.0', latest: '2.0.0', updatable: true, status: 'installed',
+      note: '', expected: null, githubBindable: false, stagedReleaseAllowed: allowed } ] }) })
+  const center = await f.create()
+  await center.startDownloads([{ name: 'alpha', version: '2.0.0', source: 'npm' }])
+  await f.waitFor(view => view.rows[0].download?.phase === 'ready' && view.rows[0].pending === true)
+
+  allowed = false
+  const denied = await center.act('alpha', 'restart')
+  assert.equal(denied.ok, false)
+  assert.match(denied.error, /暂存版本已不满足更新条件/)
+  assert.equal(f.getApplyCalls(), 0, 'the fresh release-age recheck rejects before applyHost can stop the plugin')
+  let row = center.view().rows.find(item => item.name === 'alpha')
+  assert.equal(row.pending, false, 'an aged-out historical stage is not advertised as a pending restart')
+  assert.equal(row.stagedVersion, null)
+  assert.equal(row.action, 'disable')
+
+  allowed = true
+  await center.refresh()
+  row = center.view().rows.find(item => item.name === 'alpha')
+  assert.equal(row.pending, true); assert.equal(row.stagedVersion, '2.0.0')
+  const applied = await center.act('alpha', 'restart')
+  assert.equal(applied.ok, true, JSON.stringify(applied))
+  assert.equal(f.getApplyCalls(), 1)
 })
