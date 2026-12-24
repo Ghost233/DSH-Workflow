@@ -106,7 +106,7 @@ async function checkRepositoryGh(ctx, root, signal) {
     execFileSync('git', ['-C', main, 'add', '--force', '--', '.ghswitch'])
     const tracked = await run(mainAgent, 'bash', args)
     assert.equal(tracked.exitCode, 0, JSON.stringify(tracked))
-    assert.equal(tracked.stdout.text.trim(), process.env.GH_CONFIG_DIR ?? 'unset')
+    assert.equal(tracked.stdout.text.trim(), join(profileDir, 'MainAccount'))
   } finally {
     await Promise.all(handles.map(handle => handle.dispose()))
     if (previousConfigHome === undefined) delete process.env.XDG_CONFIG_HOME
