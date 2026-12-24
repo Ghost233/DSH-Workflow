@@ -1,5 +1,9 @@
 [
   {
+    "package": "dsh-station-github-account",
+    "repository": "Ghost233/DSH-Workflow"
+  },
+  {
     "package": "dsh-ghost-home-repo",
     "repository": "Ghost233/ghost-agent-market"
   },

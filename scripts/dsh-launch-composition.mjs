@@ -16,25 +16,10 @@ export function composeDshLaunch(entries, { projectRoot, billionContextDelivered
   const retired = row => retiredIds.has(row.id) || /^(?:@botharness\/|(?:deepseekbot|dsh-workflow(?:-matt-panel|-browser-harness)?)(?:\/|$))/.test(row.name ?? '')
   const disabledModule = name => blocksPackageMutation(name, profilePlugins)
     || isUnavailablePluginModule(name, { billionContextDelivered })
-  const addressable = (row, purpose = 'Managed readonly package policy') => {
+  const addressable = row => {
     if (typeof row.id !== 'string' || !row.id || all.filter(item => item.id === row.id).length !== 1) {
-      throw new Error(`${purpose} requires an unambiguous entry id`)
+      throw new Error('Managed readonly package policy requires an unambiguous entry id')
     }
-  }
-  const gitAccountAdapters = new Map([
-    ['@deepseek-ai/dsh-bash-sandbox', 'station-gh-bash.mjs'],
-    ['@deepseek-ai/dsh-subprocess-local', 'station-gh-subprocess.mjs'],
-  ])
-  for (const row of all.filter(row => gitAccountAdapters.has(row.name) && row.disabled !== true)) {
-    addressable(row, 'Station GitHub account injection')
-    const parent = all.find(item => item.group && Array.isArray(item.config) && item.config.includes(row))
-    if (parent) addressable(parent, 'Station GitHub account injection')
-    const id = `station-gh-${row.id}`
-    if (all.some(item => item.id === id)) throw new Error(`Project entry conflicts: ${id}`)
-    patches.push({ id: row.id, disabled: true }, {
-      ...(parent && { id: parent.id }),
-      insert: [{ ...row, id, name: join(root, 'macos-launcher/runtime', gitAccountAdapters.get(row.name)) }],
-    })
   }
   for (const row of all.filter(row => disabledModule(row.name) || retired(row))) {
     addressable(row)
@@ -77,7 +62,6 @@ export function composeDshLaunch(entries, { projectRoot, billionContextDelivered
   }
   const mcpEntries = JSON.parse(readFileSync(join(root, 'project-mcp.json'), 'utf8'))
   const definitions = [
-    { id: 'station-github-account', name: join(root, 'macos-launcher/runtime/station-github-account.mjs') },
     { id: 'dsh-workflow-gh-account', name: '@deepseek-ai/dsh-skill-filesystem', config: { providerName: 'dsh-workflow-gh-account', includeDefaultRoots: false, customSkillDirs: [join(root, 'skills')] } },
     ...mcpEntries.filter(row => !all.some(item => item.name === row.name && item.config?.serverName === row.config.serverName)),
   ]

@@ -106,7 +106,7 @@ async function checkRepositoryGh(ctx, root, signal) {
     execFileSync('git', ['-C', main, 'add', '--force', '--', '.ghswitch'])
     const tracked = await run(mainAgent, 'bash', args)
     assert.equal(tracked.exitCode, 0, JSON.stringify(tracked))
-    assert.equal(tracked.stdout.text.trim(), process.env.GH_CONFIG_DIR ?? 'unset')
+    assert.equal(tracked.stdout.text.trim(), join(profileDir, 'MainAccount'))
   } finally {
     await Promise.all(handles.map(handle => handle.dispose()))
     if (previousConfigHome === undefined) delete process.env.XDG_CONFIG_HOME
@@ -167,6 +167,11 @@ test('packaged project profile serves authenticated official DSH readiness using
   await writeFile(join(retired, 'cordis.patch.yml'), JSON.stringify([{ insert: [{ id: 'bili-native', name: 'billion-context' }] }]))
   const legacyManifestPath = join(prepared.profile, 'package.json')
   const legacyManifest = JSON.parse(await readFile(legacyManifestPath, 'utf8'))
+  const accountName = 'dsh-station-github-account'
+  const accountDir = join(prepared.profile, 'node_modules', accountName)
+  await cp(resolve('plugins', accountName), accountDir, { recursive: true })
+  legacyManifest.dependencies[accountName] = JSON.parse(await readFile(join(accountDir, 'package.json'), 'utf8')).version
+  legacyManifest.dsh.profile.bundles.push(accountName)
   legacyManifest.dependencies['billion-context'] = `file:${retired}`
   legacyManifest.dsh.profile.bundles.push('billion-context')
   await writeFile(legacyManifestPath, JSON.stringify(legacyManifest))
@@ -265,16 +270,13 @@ test('packaged project profile serves authenticated official DSH readiness using
   assert.match(bridge.moduleName, /macos-launcher\/runtime\/station-bridge\.mjs$/)
   assert.ok(ctx.get('workflowHostInstance'), 'the bridge publishes the Host identity')
   const desktop = await desktopConnection(ctx)
-  const indicator = desktop.injections.find(row => row.kind === 'style'
-    && row.text.includes('[data-row-key^="session:"] > span > svg[data-state="ongoing"]'))
-  assert.ok(indicator, 'the Desktop connection receives the session status style')
-  assert.match(indicator.text, /animation:\s*none/)
+  const ring = '[data-row-key^="session:"] > span > svg[data-state="ongoing"]'
+  assert.ok(!desktop.injections.some(row => row.kind === 'style' && row.text.includes(ring)))
   const index = await fetch(desktop.url, { headers: { cookie, connection: 'close' }, signal: t.signal })
   assert.equal(index.status, 200)
-  assert.ok((await index.text()).includes(`<style>${indicator.text}</style>`), 'Web receives the same session status style')
-  const bash = health.plugins.find(row => row.entryId?.endsWith(':station-gh-bash-sandbox'))
-  assert.equal(bash?.fiberPhase, 'active')
-  assert.match(bash.moduleName, /macos-launcher\/runtime\/station-gh-bash\.mjs$/)
+  assert.ok(!(await index.text()).includes(ring))
+  assert.ok(!health.plugins.some(row => /:(station-gh-bash-sandbox|station-github-account|dsh-station-session-indicator)$/.test(row.entryId)))
+  assert.ok(ctx.get('stationGitHubAccount'))
   await checkRepositoryGh(ctx, root, t.signal)
   assert.ok(!health.plugins.some(row => /:(workflow-delivery-inventory|workflow-browser-harness(?:-skills)?|workflow-agent-monitor|workflow-project-coordination)$/.test(row.entryId ?? '') && row.enabled))
   assert.equal(ctx.get('workflowOwnedDeliveryFixture')?.version, delivered.version)
@@ -306,6 +308,8 @@ test('packaged project profile serves authenticated official DSH readiness using
   await disposing; ctx = undefined; disposing = undefined
   t.signal.throwIfAborted()
   const beforeMove = JSON.parse(await readFile(join(prepared.profile, 'package.json'), 'utf8'))
+  beforeMove.dsh.profile.bundles = beforeMove.dsh.profile.bundles.filter(name => name !== accountName)
+  delete beforeMove.dependencies[accountName]
   beforeMove.userMetadata = { keep: 'same-home' }
   await writeFile(join(prepared.profile, 'package.json'), JSON.stringify(beforeMove))
   const movedResources = join(root, 'moved resources')
@@ -327,6 +331,19 @@ test('packaged project profile serves authenticated official DSH readiness using
   assert.deepEqual(movedEntries.find(row => row.id === 'user-kept-plugin'), { id: 'user-kept-plugin', name: 'user-choice', disabled: true, config: { keep: true } })
   await startHost()
   t.signal.throwIfAborted()
+  assert.ok(!ctx.get('stationGitHubAccount'))
+  assert.ok(ctx.shell && ctx.subprocess)
+  // Enabling and unloading the bundle must not require a Host restart.
+  const accountPlugin = await import(pathToFileURL(join(accountDir, 'index.mjs')))
+  const originalShell = Object.getOwnPropertyDescriptor(ctx.shell, 'resolve')
+  const originalTerminal = Object.getOwnPropertyDescriptor(ctx.subprocess, 'spawnTerminal')
+  const accountFiber = await ctx.plugin(accountPlugin)
+  assert.equal(typeof ctx.get('stationGitHubAccount')?.environment, 'function')
+  assert.equal(ctx.get('stationGitHubAccount').environment(join(root, 'main repo'), {}).GH_TOKEN, '')
+  await accountFiber.dispose()
+  assert.ok(!ctx.get('stationGitHubAccount'))
+  assert.deepEqual(Object.getOwnPropertyDescriptor(ctx.shell, 'resolve'), originalShell)
+  assert.deepEqual(Object.getOwnPropertyDescriptor(ctx.subprocess, 'spawnTerminal'), originalTerminal)
   const movedLogin = await fetch(baseUrl(ctx), { redirect: 'manual', headers: { connection: 'close' }, signal: t.signal })
   const movedCookie = movedLogin.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
   await movedLogin.text()
