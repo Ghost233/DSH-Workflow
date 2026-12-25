@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "harnessVersion": "0.3.0-rc.5",
+  "harnessVersion": "0.4.0-alpha.1",
   "registry": "https://registry.npmjs.org/",
   "manifestSha256": "6d84eabf9f62f54ba443284c96b39197b31bd1c48ba677cf3d94e301c41fc7be",
   "plugins": [
