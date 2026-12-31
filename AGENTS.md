@@ -51,4 +51,6 @@ SoL 和 Synapse 已移除；历史文档中的接入和验收要求不再适用�
 
 ### 发布流程
 
+所有 Ghost DSH Station 的 DMG（含测试版、候选版和正式版）必须由 GitHub Actions 打包。禁止在本地生成或重新封装 DMG。需要安装或验收时，从对应提交的 Actions 构建产物或 GitHub Release 下载安装包。若构建失败或产物缺失，排查工作流，不得改用本地打包。
+
 正式发布或修改发布入口前，读取并遵循 [deploy-release skill](.agents/skills/deploy-release/SKILL.md)。
