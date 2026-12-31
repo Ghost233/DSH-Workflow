@@ -9,6 +9,8 @@ description: 更新或核验 Ghost DSH Station 的官方 DSH Web 运行时，并
 
 ## 选定版本并装配候选
 
+查询版本或判断能否与 Desktop 配对时，先按[查询 Desktop 渠道](../update-dsh-desktop/SKILL.md#查询-desktop-渠道)核对 Stable、Develop 和 Nightly。逐一匹配 Host 完整版本，所有渠道都已核实且均无匹配时才判定缺少同版 Desktop。
+
 1. 用 [版本查询脚本](../../../scripts/dsh-runtime-versions.mjs)确认用户指定的完整版本。未指定时，从当前渠道选已实际发布的候选。默认沿用 [dsh-runtime.json](../../../dsh-runtime.json) 的 npm 来源，从 `@deepseek-ai/dsh` 的发布元数据核对 registry 和完整性摘要。用户指定 GitHub 源码渠道时，核对官方 tag 对应的完整提交。
 2. 用[候选构建入口](../../../macos-launcher/build-candidate.mjs)试编。npm 渠道使用 `node macos-launcher/build-candidate.mjs npm "$dsh_version"`，其中 `dsh_version` 为已核验的版本。核对目标包的 `engines.node` 与本仓构建用 Node。候选入口使用 OrbStack，按仓库本机容器工作流准备。记录候选目录、实际版本及构建退出码；若功能需要的制品缺失，记录具体影响。
 

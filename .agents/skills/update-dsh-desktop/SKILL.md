@@ -7,9 +7,13 @@ description: 更新或核验 Ghost DSH Station 随包的官方 macOS ARM64 DSH D
 
 从仓库根目录执行。先读 [仓库约束](../../../AGENTS.md)和[共享服务决策](../../../docs/adr/0004-independent-dsh-server.md)，记录当前 Desktop 和 Host 版本。只查版本时止于来源核对。实际验收使用隔离签名候选和临时 profile。
 
+## 查询 Desktop 渠道
+
+每次查版本或升级都分别读取 macOS ARM64 生产清单 [Stable](https://download.deepseek.com/dsh-desk/feeds/mac-arm64/stable-mac.yml)、[Develop](https://download.deepseek.com/dsh-desk/feeds/mac-arm64/develop-mac.yml) 和 [Nightly](https://download.deepseek.com/dsh-desk/feeds/mac-arm64/nightly-mac.yml)。逐渠道核对 `version`、`releaseDate`、`stagingPercentage` 和 ZIP 地址。按完整 SemVer 比较，分别说明最新可用版和当前渠道版本。清单读取失败时标明该渠道未核实。官网固定 DMG、GitHub 附件和 npm 标签都不能代替 Develop 清单。
+
 ## 核验官方安装包
 
-1. 按[官方发布布局](../../../deepseek-harness/apps/desktop/publishing/README.zh.md)查询 DeepSeek 生产更新清单，沿用当前渠道或使用用户指定的渠道和完整版本。选取 `mac-arm64` ZIP，记录官方 URL、版本、字节数和 SHA-512。历史清单或旧版安装包缺少可核实的来源和摘要时，记录缺口并保留原固定输入。
+1. 按[官方发布布局](../../../deepseek-harness/apps/desktop/publishing/README.zh.md)从上述清单选取用户指定的渠道或完整版本，未指定时沿用当前渠道。选取 `mac-arm64` ZIP，记录官方 URL、版本、字节数和 SHA-512。历史清单或旧版安装包缺少可核实的来源和摘要时，记录缺口并保留原固定输入。
 2. 校验 ZIP 与发布清单一致后，在临时目录解包。用 `codesign --verify --deep --strict` 校验原包，并核对 Developer ID Team 与已有可信记录一致。通过 Info.plist 和可执行文件分别核对版本、ARM64。从经过验证的原始 `app.asar` 中读取 `lib/main.js`，计算 SHA-256。把这些证据写入候选 [desktop-release.json](../../../macos-launcher/desktop-release.json)，签名者变化先核实官方发布依据。
 
 ## 适配共享运行时
