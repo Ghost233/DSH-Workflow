@@ -1,28 +1,27 @@
 ---
 name: deploy-release
-description: 发布 Ghost DSH Station 正式版，核验手动版本与 Ghost233 身份，推送 tag，并跟踪 GitHub Actions 编译、打包和上传 Release。仅在用户明确要求正式发布时使用；编辑此流程不触发发布。
-disable-model-invocation: true
+description: 发布 Ghost DSH Station、发新版或打包新版本时使用。默认通过 GitHub Actions 直接发布正式 GitHub Release。明确要求仅候选时只生成构建产物。
 ---
 
 # deploy-release
 
-正式发布由 `scripts/release.sh` 推送 `macos-vX.Y.Z` 附注 tag，触发 `.github/workflows/macos-app.yml`。Actions 在 macOS ARM64 runner 编译、签名、打包并上传 Release 草稿；本地验收通过后再公开。发布流程只构建产物，版本、签名、包结构、插件本体和哈希核对属于打包门禁。
+用户要求“发布”“发新版”“打包一个新版本”或“发到 GitHub Actions”时，默认完成正式 GitHub Release，无需再次确认公开。只有明确要求候选、仅测试或不公开时才走 `macos-candidate.yml`，不推发布标签。查询状态、预演和修改流程本身不触发发布。
 
 ## 发布步骤
 
-1. 确认仓库为 Ghost233/DSH-Workflow，且用户已明确要求正式发布。编辑技能、脚本或 workflow 只完成编辑与本地验证，不据此发布。
+1. 核对仓库为 Ghost233/DSH-Workflow 和当前任务范围。仅候选时从 `main` 手动触发 `macos-candidate.yml`，核对提交和产物后结束。
 2. 由人按下方规则确定版本，同步启动器 package.json、package-lock.json 和 Flutter pubspec.yaml。审查变更并提交到 main，保留用户未提交文件；核对本地 main、origin/main 和实际远端 main 指向同一完整提交，只允许 fast-forward 同步。
-3. 运行 `scripts/release.sh --dry-run`，展示版本、tag 与完整提交。通过后在已有发布授权内运行 `scripts/release.sh` 推送 tag；它不自动 bump、提交或推送 main。
-4. 按 tag 和完整提交定位 `macos-app.yml`，按下方“按变更验收”复核证据，只补缺失的相关检查。记录命令、提交、运行环境、结果与未覆盖范围。
-5. Actions 构建并校验发布资产，上传草稿。必需检查失败时保留证据与草稿，按失败恢复处理。先区分构建错误、测试环境受限和产品缺陷。不要把权限拒绝记作通过，也不要因无关检查受阻重跑全部流程。
-6. 用户要求转正时，核对发布 tag、Actions 源提交、草稿资产及相关验收。通过后以 Ghost233 执行 `gh release edit <tag> -R Ghost233/DSH-Workflow --draft=false`，回读正式状态和资产。若仅要求打包则保留草稿。
+3. 推送前按下方“按变更验收”完成必要检查，复用同一提交的有效证据。检查失败时停止，不推标签。
+4. 运行 `scripts/release.sh --dry-run` 核对版本、标签与完整提交。通过后运行 `scripts/release.sh` 推送附注标签 `macos-vX.Y.Z`。脚本不会修改版本、提交代码或推送 main。
+5. 跟踪该标签和提交触发的 `macos-app.yml`。Actions 在 macOS ARM64 上编译、签名、打包并校验资产，校验通过后直接发布正式 GitHub Release。失败时按下方恢复流程处理。
+6. 按“完成验证”回读公开状态、提交和三项资产，返回 Release 链接。
 
 ## 按变更验收
 
 - 以最近正式版至目标 tag 的差异确定范围。复用相同源码、依赖、工具链和测试条件下已有的有效结果。复用时注明来源。后续提交的结果不能替代原 tag 的验收。
 - 改动网关、认证、端口或启停时，检查修改的界面和实际服务链路，包括端口冲突、认证隔离、重启及停止释放。涉及进程管理时检查受管子进程退出和无关进程存活。仅当改动涉及终端、插件交付或其公共依赖时补相应用例。
 - 仅改文档或发版工具时检查对应文档、脚本和模拟发布流程。运行时大版本升级或公共架构变动影响多个模块时，说明扩大范围的依据，按仓库规则获得授权后运行完整回归。
-- 转正默认复核 Actions 的签名、打包及哈希记录，不重复本地制作 DMG。需要本机 Apple 构建时，先从 Home Repo 定位 `scripts/with-flutter-xcode.sh`，在普通工作区权限下按[构建说明](../../../macos-launcher/README.md#本机-swiftpm-沙箱兼容)包住原命令。缺少入口时先核对工程位置。
+- 发布后复核 Actions 的签名、打包及哈希记录，不重复本地制作 DMG。需要本机 Apple 构建时，先从 Home Repo 定位 `scripts/with-flutter-xcode.sh`，在普通工作区权限下按[构建说明](../../../macos-launcher/README.md#本机-swiftpm-沙箱兼容)包住原命令。缺少入口时先核对工程位置。
 - 进程验收优先使用子进程句柄、服务记录和目标端口，只核对本次实例的进程。遇到沙箱拒绝时先检查入口、依赖和必要性，避免全机扫描或为无关步骤申请完整权限。
 
 Actions 不运行 CI、单元、集成、smoke、运行时验收或独立类型检查任务，也不启动 Host。构建脚本按锁文件装配官方 npm Web 运行时，并验证和装配同版本的官方 ARM64 Desktop。Desktop 和 Web 共用 Station 管理的 Host。仓库保留发布工作流，普通 push 和 PR 不触发测试。
@@ -56,7 +55,7 @@ Actions 使用本仓库内置 `GITHUB_TOKEN` 和 `contents: write` 权限上传�
 | 分支、工作树、身份、版本或同步检查 | 修复原错误；不创建 tag，不 stash 或覆盖用户文件。 |
 | tag push 失败 | 保留本地 tag。核对远端没有该 tag 后，用 `scripts/release.sh --retry-tag` 重推同一 tag，不移动 tag。 |
 | tag 已在远端 | 跟踪同一提交的既有 Actions run，不重推 tag。 |
-| 本地验收失败或 Actions 编译、打包失败，尚无正式资产 | 取消仍在运行的另一侧并等待退出，核对草稿和远端状态并保留原始失败。输入未变的临时环境故障可重跑原 run；源码修复使用下一个人工确定的版本，不移动 tag。 |
+| Actions 编译、打包失败，尚无正式资产 | 核对远端状态并保留原始失败。输入未变的临时环境故障可重跑原 run；源码修复使用下一个人工确定的版本，不移动 tag。 |
 | Release 创建失败或资产不完整 | 先核对远端；不覆盖同版本 DMG。按下方回滚规则撤回并作废该版本，以人工确定的下一个版本重新发布。 |
 
 ## 完成验证
@@ -77,7 +76,7 @@ git ls-remote origin 'refs/tags/macos-vX.Y.Z^{}' refs/heads/main
 - 远端含该版本 ARM64 DMG、manifest.json 和 SHA256SUMS，大小均大于零。
 - Actions 日志中的 manifest 绑定相同 tag、版本和 sourceCommit。`pluginPayload` 覆盖随包交付的 `startup: true` 插件，版本和 Git 提交一致，交付摘要及打包哈希校验通过。
 - 发布清单中的 `desktopPayload` 包含同版本的 Desktop、官方安装包来源和 SHA-512，以及适配后的 ASAR SHA-256。
-- 推送前按步骤 2 核对 main。转正时核对本地 tag、远端 tag、Actions 和清单指向同一提交，验证该提交仍在发布分支历史上。保留后续提交，不移动 tag。
+- 推送前按步骤 2 核对 main。发布后核对本地 tag、远端 tag、Actions 和清单指向同一提交，验证该提交仍在发布分支历史上。保留后续提交，不移动 tag。
 
 缺少证据时保持未完成。读取遇到瞬态网络错误时重试同一读取，不创建第二次发布。发布后默认仅读取远端状态、日志和资产元数据。
 

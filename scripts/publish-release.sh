@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 上传已校验的发布资产并创建 GitHub Release 草稿（不创建 tag）。
+# 上传已校验的发布资产并创建正式 GitHub Release（不创建 tag）。
 # 用法：RELEASE_TAG=macos-vX.Y.Z [RELEASE_COMMIT=<sha>] [RELEASE_ASSETS=.build/release-assets] scripts/publish-release.sh
 # 前置：tag 已由 scripts/release.sh 推送；Actions 已完成编译与打包。
 set -euo pipefail
@@ -68,9 +68,8 @@ gh release create "$RELEASE_TAG" \
   "$RELEASE_ASSETS"/manifest.json \
   "$RELEASE_ASSETS"/SHA256SUMS \
   --verify-tag \
-  --draft \
   --repo Ghost233/DSH-Workflow \
   --title "Ghost DSH Station macOS ${RELEASE_TAG#macos-v}" \
   --notes "Includes the DeepSeek Harness Desktop client and Web access backed by one Station-managed DSH Host. Apple Silicon (ARM64). Ad-hoc signed."
 
-echo "publish-release: 完成：$RELEASE_TAG 已创建 Release 草稿，等待本地验收"
+echo "publish-release: 完成：$RELEASE_TAG 已发布正式 GitHub Release"
