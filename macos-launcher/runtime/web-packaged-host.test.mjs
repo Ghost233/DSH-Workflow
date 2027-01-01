@@ -337,7 +337,8 @@ test('packaged project profile serves authenticated official DSH readiness using
   const accountPlugin = await import(pathToFileURL(join(accountDir, 'index.mjs')))
   const originalShell = Object.getOwnPropertyDescriptor(ctx.shell, 'resolve')
   const originalTerminal = Object.getOwnPropertyDescriptor(ctx.subprocess, 'spawnTerminal')
-  const accountFiber = await ctx.plugin(accountPlugin)
+  const accountFiber = ctx.plugin(accountPlugin)
+  await accountFiber
   assert.equal(typeof ctx.get('stationGitHubAccount')?.environment, 'function')
   assert.equal(ctx.get('stationGitHubAccount').environment(join(root, 'main repo'), {}).GH_TOKEN, '')
   await accountFiber.dispose()
